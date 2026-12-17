@@ -20,6 +20,10 @@ def test_preparation_data_names_no_main(monkeypatch):
 
     keep_main_out_of_children()
 
+    # Protect the parent process: its entry-file attributes must survive.
+    assert fake.__file__ == os.path.join(REPO, "main.py")
+    assert fake.__spec__.name == "main"
+
     data = spawn.get_preparation_data("child")
     assert "init_main_from_path" not in data
     assert "init_main_from_name" not in data

@@ -136,3 +136,6 @@ presets/
 
 # TransNetV2 shot-boundary model (tools/export_transnetv2.py makes it)
 models/transnetv2/
+
+# Local Python environment
+.venv/
