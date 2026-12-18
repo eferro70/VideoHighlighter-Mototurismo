@@ -79,9 +79,9 @@ O fluxo de dados proposto contém quatro camadas independentes:
 
 | Camada | Conteúdo | Alterável por curadoria? |
 |---|---|---|
-| **Análise** | Metadados do arquivo, transcrição, detecções, cenas, movimento, áudio, amostras e embeddings versionados. | Não. Uma nova execução compatível gera outro snapshot ou preenche dados ausentes de forma controlada. |
-| **Classificação** | Categorias previstas, pontuações, evidências temporais e respetiva proveniência de modelo/regra. | Não manualmente; uma classificação nova é uma nova versão derivada. |
-| **Curadoria** | Limites editados, categorias atribuídas manualmente, favorito, descarte e comentários. | Sim; são registos próprios, sem alterar a análise. |
+| **Análise** | Metadados do arquivo, transcrição, detecções, cenas, movimento, áudio, amostras e embeddings versionados. | Não. Snapshot concluído é imutável; backfill publica um novo snapshot derivado. |
+| **Classificação** | Categorias previstas, pontuações, evidências temporais e proveniência de modelo/regra. | Não; cada execução é um registo derivado e preservado no histórico. |
+| **Curadoria** | Limites editados, categorias atribuídas manualmente, favorito, descarte e comentários. | Sim; são registos e eventos próprios, sem alterar análise ou previsões automáticas. |
 | **Edição** | Seleção e ordem editorial, in/out usados, transições, enquadramento, texto, música e perfil de saída. | Sim; cada montagem é salva como projeto/versão independente. |
 
 Assim, uma pontuação de seleção não é uma categoria nem uma característica
@@ -92,48 +92,82 @@ o dado bruto e a curadoria permanecem independentes.
 
 ```text
 Trip 1 ─── N VideoAsset 1 ─── N AnalysisSnapshot
-                    │                    │
-                    │                    ├── N ClassificationRun
-                    │                    │       └── N CategoryAssignment automática
-                    │                    │
-                    └── N Moment ────────┘
-                           ├── N CategoryAssignment manual
+                    │                    ├── N ArtifactRef ─── N AnalysisArtifact
+                    │                    ├── N MomentEvidence
+                    │                    └── N ClassificationRun
+                    │                              └── N ClassificationResult
+                    │                                        └── N ClassificationMatchReview
+                    │                                                  └── 0..1 Moment
+                    └── N Moment 1 ─── N MomentEvidence
+                           ├── N ManualCategoryAssignment
+                           ├── N CurationEvent
                            ├── N Comment
                            └── N EditItem ─── N EditProject
 
-Category 1 ─── N CategoryAssignment
+Category 1 ─── N ClassificationResult
+Category 1 ─── N ManualCategoryAssignment
+CategorySetRevision 1 ─── N ClassificationRun
 ```
 
 Uma viagem contém zero ou mais vídeos originais. Cada vídeo pode ter vários
-snapshots quando muda a versão de schema, o modelo ou a cobertura de análise;
-um snapshot concluído pode originar muitos momentos. Um momento referencia um
-vídeo e, quando conhecido, o snapshot que forneceu a evidência que o originou.
-Categorias têm vocabulário extensível e uma relação muitos-para-muitos com
-momentos. Um mesmo momento pode ser reutilizado por vários projetos de edição,
-e um projeto pode selecionar vários momentos.
+snapshots imutáveis; um snapshot derivado pode apontar para o snapshot anterior
+e reutilizar referências a artefatos ainda compatíveis. Uma execução de
+classificação consome um snapshot e produz resultados imutáveis, que podem ser
+associados a momentos já existentes, sem criar um momento por rótulo. Evidências
+de análise e limites curados são entidades distintas. Categorias têm
+vocabulário extensível; associações automáticas e manuais são separadas. Um
+mesmo momento pode ser reutilizado por vários projetos de edição, e um projeto
+pode selecionar vários momentos.
 
 ### Entidades sugeridas
 
 | Entidade | Campos principais | Regras |
 |---|---|---|
 | **Trip** | `id`, `name`, `date_start`, `date_end`, `notes`, `created_at`, `updated_at` | Agrupa gravações; datas e nome são metadados editáveis, não identificadores. |
-| **VideoAsset** | `id`, `trip_id`, `original_path`, `display_name`, `duration`, `fps`, `width`, `height`, `file_size`, `mtime`, `content_fingerprint` | Representa o original sem copiá-lo ou modificá-lo. Caminho é localizável e pode mudar; o fingerprint, quando calculado, deteta substituição/movimentação com mais robustez que o cache atual. |
-| **AnalysisSnapshot** | `id`, `video_id`, `schema_version`, `pipeline_version`, `created_at`, `source_fingerprint`, `analysis_key`, `parameters`, `model_versions`, `device`, `coverage`, `payload_ref` | Snapshot imutável e concluído; `payload_ref` aponta para o JSON/artefatos de análise. `coverage` indica sinais completos, parciais ou ausentes. |
+| **VideoAsset** | `id`, `trip_id`, `original_path`, `display_name`, `duration`, `fps`, `width`, `height`, `file_size`, `mtime`, `content_fingerprint`, `active_snapshot_id` | Representa o original sem copiá-lo ou modificá-lo. Caminho é localizável e pode mudar; o fingerprint deteta substituição/movimentação. `active_snapshot_id` aponta para a versão validada em uso e pode ser trocado atomicamente. |
+| **AnalysisSnapshot** | `id`, `video_id`, `parent_snapshot_id`, `schema_version`, `pipeline_version`, `created_at`, `source_fingerprint`, `analysis_key`, `parameters`, `model_versions`, `device`, `coverage`, `artifact_refs`, `payload_ref`, `content_checksum`, `validation_state` | Assim que `completed`, inclusive com cobertura parcial, é imutável. Apenas `validated` pode ser ativado; isso ocorre pelo ponteiro em `VideoAsset`, nunca por editar o snapshot. |
+| **AnalysisArtifact** | `id`, `video_id`, `kind`, `artifact_key`, `source_fingerprint`, `model_id`, `preprocessing_version`, `sampling`, `format_version`, `timestamps_ref`, `data_ref`, `dimension`, `dtype`, `checksum`, `created_at` | Artefato imutável e reutilizável, independente de snapshots; key inclui fonte e parâmetros necessários para determinar compatibilidade. |
+| **ArtifactRef** | `snapshot_id`, `artifact_id`, `role`, `coverage` | Liga o snapshot aos artefatos usados para compô-lo; referências compartilhadas não transferem propriedade nem permitem mutação. |
 | **Category** | `id`, `name`, `description`, `created_at`, `archived_at` | Categoria criada pelo utilizador, sem taxonomia fixa embutida. Nome não é chave e a categoria arquivada continua válida em projetos anteriores. |
-| **Moment** | `id`, `video_id`, `snapshot_id`, `start_sec`, `end_sec`, `origin`, `review_state`, `is_favorite`, `is_discarded`, `created_at`, `updated_at` | `start_sec`/`end_sec` são limites curados no tempo-fonte; `origin` distingue deteção, seleção derivada e criação manual. Descarte é estado reversível, não exclusão física. |
-| **CategoryAssignment** | `moment_id`, `category_id`, `source`, `confidence`, `evidence_ref`, `created_at`, `updated_at` | `source` identifica atribuição manual ou classificação automatizada; uma categoria pode ter ambas, sem apagar uma pela outra. `confidence` é opcional para marcação manual. |
+| **CategorySetRevision** | `id`, `created_at`, `content_checksum`, `category_prototypes_ref` | Snapshot imutável dos IDs, nomes e protótipos usados numa classificação. Renomear/editar categorias cria revisão nova e não muda execuções anteriores. |
+| **Moment** | `id`, `video_id`, `created_at`, `updated_at`, `review_state` | Identidade permanente, independente de snapshot, categoria, score ou classificador. Limites atuais são estado de curadoria separado; um momento manual também não depende de previsão. |
+| **MomentEvidence** | `id`, `moment_id`, `snapshot_id` (opcional), `source_type`, `source_ref`, `detected_start_sec`, `detected_end_sec`, `provenance`, `created_at` | Evidência automática ou humana imutável com intervalo observado e proveniência. Novas deteções acrescentam evidências e não sobrescrevem limites curados. |
+| **MomentCuration** | `moment_id`, `start_sec`, `end_sec`, `is_favorite`, `is_discarded`, `updated_at`, `revision` | Estado curado atual e reversível, sempre temporalmente validado contra o vídeo original. Cada alteração também gera evento de auditoria. |
+| **ClassificationRun** | `id`, `video_id`, `input_snapshot_id`, `classifier_family`, `classifier_version`, `category_set_revision`, `parameters`, `thresholds`, `input_artifact_refs`, `device`, `status`, `started_at`, `completed_at`, `error_ref`, `results_checksum` | Uma execução consome um snapshot imutável. Estado: `running`, `completed`, `failed` ou `cancelled`; só `completed` produz resultados consultáveis. Registos concluídos não são alterados; nova tentativa cria novo ID. |
+| **ClassificationResult** | `id`, `run_id`, `category_id`, `detected_start_sec`, `detected_end_sec`, `confidence`, `evidence_ref`, `proposed_moment_id`, `match_status`, `created_at` | Resultado automático imutável ligado à execução e categoria. `match_status`: `proposed`, `ambiguous` ou `unmatched`; proposta pode ser nula e não é confirmação de identidade. |
+| **ClassificationMatchReview** | `id`, `result_id`, `moment_id`, `decision`, `actor`, `created_at`, `supersedes_id`, `reason` | Associação/revisão independente com decisão `accept`, `reject` ou `unresolved`. Confirmação humana não altera o resultado automático; correções posteriores acrescentam outra revisão. |
+| **ManualCategoryAssignment** | `id`, `moment_id`, `category_id`, `action`, `created_at`, `updated_at`, `supersedes_id` | Atribuição curada (`add`/`remove`) distinta de previsões; alterações preservam a versão anterior em auditoria. Não requer confiança automática. |
+| **CurationEvent** | `id`, `moment_id`, `actor`, `field`, `old_value`, `new_value`, `created_at`, `reason` | Log append-only de alterações de limites, favoritos, descarte, estado de revisão e categorias manuais. |
 | **Comment** | `id`, `moment_id`, `text`, `created_at`, `updated_at` | Comentário independente; pode haver mais de um por momento. |
 | **EditProject** | `id`, `trip_id`, `format`, `title`, `profile`, `created_at`, `updated_at` | `format` discrimina documentário, cinematográfico ou short-form; regras do perfil não mudam o snapshot. |
 | **EditItem** | `id`, `project_id`, `moment_id`, `position`, `source_start_sec`, `source_end_sec`, `transition`, `text`, `overrides` | Mantém a referência ao momento, mas pode usar subintervalo e ordem próprios para aquela edição. `overrides` contém apenas opções editoriais serializáveis. |
 
-IDs opacos estáveis (UUID ou equivalente) evitam depender de nomes, caminhos e
-posição na lista. Momentos podem sobrepor-se: a biblioteca não os força a
-particionar o vídeo, pois uma mesma passagem pode representar acontecimentos
-distintos ou admitir limites editoriais diferentes. A validação exige
-`0 <= start_sec < end_sec <= duration`, com tolerância explícita de arredondamento.
-Segundos fracionários são a referência temporal canónica; índices de frame são
-metadados derivados, porque FPS variável e cortes reencodados tornam um índice
-de frame insuficiente como identidade temporal.
+IDs opacos estáveis (UUID ou equivalente) evitam depender de nomes, caminhos,
+classificações e posição na lista. `Moment.id` é criado uma vez e nunca deriva
+de intervalo/categoria; limites detectados pertencem a `MomentEvidence`, e os
+limites escolhidos para assistir/editar pertencem à revisão atual de
+`MomentCuration`. Assim, uma nova classificação não substitui nem renomeia o
+momento.
+
+Para ligar resultados novos a momentos existentes, primeiro exigir o mesmo
+`video_id` e identidade compatível da fonte; depois comparar interseção temporal
+sobre união (IoU) dos intervalos detectados e compatibilidade da proveniência
+temporal (cena/shot/evento ou âncora de frames, quando existente). A política
+versionada de matching define limiar de IoU, tolerância temporal e margem de
+desempate; classificação/categoria não participa da identidade. Uma proposta
+automática só pode apontar para um único melhor candidato acima do limiar e com
+margem suficiente em relação ao segundo. Nenhuma correspondência ou múltiplos
+candidatos próximos resulta em `unmatched`/`ambiguous` e requer revisão humana.
+A proposta não altera o momento nem sua identidade. Revisão, rejeição, fusão ou
+divisão manual cria registo/evento auditável; não fundir, dividir nem criar
+substituto silenciosamente. Se uma decisão editorial criar identidade nova,
+preservar os IDs anteriores e registar explicitamente a relação entre eles.
+
+Momentos podem sobrepor-se: a biblioteca não os força a particionar o vídeo.
+A validação exige `0 <= start_sec < end_sec <= duration`, com tolerância
+explícita de arredondamento. Segundos fracionários são a referência temporal
+canónica; índices de frame são metadados derivados, porque FPS variável e
+cortes reencodados tornam um índice de frame insuficiente como identidade.
 
 ## Proposta de `AnalysisSnapshot`
 
@@ -155,16 +189,20 @@ a cobertura. Exemplo conceitual (não é um formato obrigatório de serializaç�
   "analysis": {
     "pipeline_version": "1.0",
     "analysis_key": "chave-de-cache",
+    "parent_snapshot_id": null,
+    "validation_state": "validated",
     "parameters": {},
     "models": {},
     "device": "CPU",
     "completed_at": "timestamp ISO-8601",
+    "content_checksum": "sha256:...",
     "coverage": {
       "transcript": "complete",
       "objects": "complete",
       "actions": "complete",
       "visual_embeddings": "not_available"
-    }
+    },
+    "artifact_refs": []
   },
   "payload": {
     "video_metadata": {},
@@ -186,13 +224,30 @@ a cobertura. Exemplo conceitual (não é um formato obrigatório de serializaç�
 ```
 
 O envelope distingue versões do schema de snapshots (`snapshot_schema`),
-versões do pipeline e versões/identidades de modelos. `analysis_key` deve
-representar somente os artefatos solicitados, parâmetros do detector e
-identidade de modelo/ferramenta que os produzem. Configurações de corte,
+versões do pipeline e versões/identidades de modelos. Snapshot em construção
+pode ter estado operacional fora do catálogo publicado; somente depois de
+serialização, validação de schema/cobertura, verificação de checksums e
+compatibilidade de fonte/artefatos torna-se `completed`. Só é elegível para
+ativação se a validação confirmar a cobertura exigida pelo consumidor. Uma vez
+concluído, payload, metadados de proveniência e referências são imutáveis;
+`validation_state` e o checksum fazem parte desse registo final.
+
+Backfill nunca edita um snapshot concluído. Produz um novo snapshot derivado
+com novo `id`, `parent_snapshot_id` apontando para a base, nova cobertura e
+novo checksum. O novo snapshot pode reutilizar `AnalysisArtifact` compatíveis
+por referência, e só recalcula sinais ausentes ou incompatíveis. A ativação é
+um ponteiro mutável no nível de `VideoAsset`, atualizado explicitamente após
+validar que o novo snapshot cobre os requisitos do consumidor, referencia a
+mesma fonte e tem payload legível/checksums íntegros. Em falha, o snapshot
+anterior continua ativo; a tentativa não concluída é preservada como falha
+diagnosticável ou descartada pela política de retenção, nunca apresentada como
+sucesso. Uma análise de outro conteúdo não é backfill: inicia uma nova cadeia.
+
+`analysis_key` representa somente os artefatos pedidos, parâmetros de detector
+e identidade de modelo/ferramenta que os produzem. Configurações de corte,
 pontuação editorial, categoria manual, comentários e renderização não pertencem
-à chave. Quando há apenas cobertura parcial, a análise planeia apenas o
-backfill dos sinais ausentes; não declara o snapshot completo por simples
-presença de um campo.
+à chave. Estados `complete`, `partial` ou `not_available` pertencem à cobertura
+de cada snapshot concluído; `partial` não autoriza mutação posterior.
 
 O payload deve conservar campos e semânticas atuais para consumo por código
 compatível. A normalização para tipos comuns JSON ocorre na fronteira de
@@ -202,12 +257,41 @@ movimento em meio segundo, eventos em timestamp fracionário, transcrição em
 intervalos. Valores não devem ser arredondados ao converter o cache para o
 snapshot.
 
-O campo `visual_embeddings` acima é uma extensão planejada, não algo que
-`collect_analysis_data` atualmente garante. Se os embeddings forem incluídos,
-devem viver em artefato separado referenciado pelo snapshot, com modelo,
-dimensão, timestamps e chave de cache próprios. Isto permite usar
-`ClipFrameIndex` tanto para classificação de categorias como para estrutura
-visual de capítulos sem recalcular a representação por perfil.
+### Artefatos de embeddings
+
+`llm/clip_index.py` já implementa `ClipFrameIndex`: timestamps ligados a
+embeddings CLIP de frames, extensão incremental (`extend`) e consultas sem
+repassar os frames pelo modelo. `save` grava um `.npz` comprimido com
+`timestamps`, `embeddings` em `float16` e `meta`; `load` converte a matriz para
+`float32` em memória. O formato atual tem `INDEX_FORMAT_VERSION`, metadados de
+vídeo/modelo e, opcionalmente, intervalo; `cache_path_for` usa caminho absoluto,
+tamanho e mtime, com sufixo por modelo. É cache reutilizável existente, mas o
+identificador de fonte atual não é fingerprint de conteúdo e não registra todos
+os detalhes de pré-processamento/checksum exigidos pelo catálogo proposto.
+
+Na arquitetura alvo, persistir cada representação como `AnalysisArtifact`
+imutável ou índice equivalente, acompanhado por manifest versionado com:
+identidade/fingerprint da fonte, modelo e revisão, formato do índice,
+pré-processamento (resize/crop/normalização), grade/amostragem e versão da
+política temporal, timestamps de cada vetor, dimensão, dtype em disco e em
+memória, checksum do arquivo e referência relativa ao diretório da biblioteca.
+Chave de compatibilidade inclui fonte, modelo, pré-processamento e cobertura
+temporal/amostragem. Se o índice é incremental, extensão gera nova revisão do
+artefato, nunca altera arquivo já referenciado por snapshot concluído; o
+manifest registra timestamps cobertos e checksum. Arquivos podem ser
+deduplicados/reutilizados por snapshots compatíveis.
+
+Embeddings globais por frame (o `ClipFrameIndex` atual) permitem busca e
+classificação global sobre frames amostrados e podem atender `chapterize`.
+Classificadores espaciais como `llm/category_scoring.py` recebem embeddings de
+regiões/tiles; esses vetores não são equivalentes ao embedding global. Para
+evitar decodificar novamente nessa modalidade é necessário persistir também
+features por frame/região, com geometria dos tiles, alinhamento temporal,
+encoder e preprocessamento compatíveis, ou persistir crops de suporte sob
+política explícita. Não inferir que o índice global satisfaz essa necessidade.
+Se não existir artefato compatível (incluindo timestamps/regiões requeridos), a
+reclassificação pode exigir decodificar frames e calcular embeddings; informar
+isso ao utilizador e registrar a nova execução, sem prometer reuso inexistente.
 
 ## Persistência e compatibilidade
 
@@ -239,10 +323,14 @@ um snapshot vazio interpretado como válido.
 1. Ler caches legados pelo `VideoAnalysisCache` sem mudar o formato exigido por
    `run_highlighter`.
 2. Criar/atualizar entidades de viagem e vídeo de forma idempotente e registar
-   a referência ao cache e à assinatura atual como snapshot legado. Não copiar
-   nem reescrever a análise no primeiro passo.
+   a análise importada como snapshot de origem legada. Como o cache atual pode
+   ser atualizado por histórico de highlights, não tratar diretamente esse
+   arquivo mutável como payload imutável: capturar uma cópia versionada ou
+   materializar payload imutável com checksum, sem alterar a API/arquivo legado.
 3. Escrever snapshots no schema novo apenas por uma camada adaptadora, mantendo
-   os campos antigos no payload e permitindo leitores atuais e novos.
+   os campos antigos no payload e permitindo leitores atuais e novos. Cache
+   legado é tratado como snapshot de origem legado, sem reescrita; backfill
+   produz uma nova revisão referenciada, não altera sua cópia.
 4. Preservar dados desconhecidos durante leitura/escrita, para não descartar
    campos introduzidos por versões anteriores ou pela edição Pro.
 5. Migrar metadados e curadoria com migrações SQLite transacionais e numeradas;
@@ -254,7 +342,7 @@ um snapshot vazio interpretado como válido.
 
 ### Versionamento e invalidação
 
-Versionar separadamente: schema do catálogo, schema do snapshot, pipeline,
+Versionar separadamente o schema do catálogo, schema do snapshot, pipeline,
 detectores/modelos e artefatos derivados. Uma alteração editorial não muda
 nenhuma dessas versões. Uma atualização de modelo invalida apenas o artefato
 produzido por esse modelo, deixando os outros sinais reutilizáveis.
@@ -270,7 +358,7 @@ otimização.
 
 ## Categorias, pontuação, capítulos e EDL
 
-### Categorias e classificações
+### Categorias, `ClassificationRun` e resultados
 
 `CustomCategory` já guarda nome, vetor de protótipo, exemplos, modelo e dados de
 calibração; `CategoryStore` persiste categorias em JSON, e
@@ -279,20 +367,81 @@ mecanismos como fonte de classificação visual, sem tornar a categoria parte da
 análise bruta. Ligar nomes a IDs persistentes no catálogo e preservar os
 metadados de modelo/exemplos necessários à compatibilidade do protótipo.
 
-As categorias iniciais podem ser criadas pelo utilizador e modificadas ou
-arquivadas. Exemplos de rótulos úteis no domínio incluem estradas e curvas,
-paisagens, localidades, pontos de interesse, encontros, paradas, situações
-inesperadas, pilotagem, amanhecer e pôr do sol. Não codificar essa lista como
-enum fechado. Um momento aceita várias categorias; associações automáticas e
-manuais coexistem e cada previsão guarda confiança, versão de classificador e
-referência à evidência. Corrigir manualmente uma associação cria/atualiza a
-associação curada, não falsifica a previsão original.
+Categorias são criadas pelo utilizador e podem ser renomeadas ou arquivadas;
+exemplos iniciais incluem estradas e curvas, paisagens, localidades, pontos de
+interesse, encontros, paradas, situações inesperadas, pilotagem, amanhecer e
+pôr do sol, mas a lista não é um enum fechado.
 
-Reclassificar um snapshot já indexado pode ser apenas CPU e operações sobre
-embeddings. O cache atual, entretanto, não garante que as representações visuais
-estejam dentro de `collect_analysis_data`; a implementação precisa decidir e
-testar o artefato indexado antes de prometer que mudar categoria nunca
-redescodifica o vídeo.
+`ClassificationRun` é um registo de execução ligado a exatamente um
+`VideoAsset` e a um `input_snapshot_id` concluído. Regista o classificador e
+versão, revisão imutável do conjunto de categorias e respetivos protótipos,
+parâmetros/thresholds, IDs/checksums dos artefatos de entrada, backend/dispositivo
+efetivo, tempos de início/fim, estado e referência de erro. Estados terminais
+são `completed`, `failed` e `cancelled`; falha/reexecução nunca reaproveita o
+mesmo ID nem substitui resultados de outra execução. Uma execução concluída
+mantém lista imutável de `ClassificationResult`.
+
+Cada `ClassificationResult` liga uma execução a uma categoria e guarda
+intervalo detetado, confiança/score, unidade ou evidência referenciada e
+eventual ligação a `Moment.id`. O estado do vínculo distingue correspondência
+automática aceita, ambígua, não resolvida e rejeitada. O resultado é histórico
+de modelo, não é uma atribuição curada. A interface pode propor correspondência
+temporal conforme a regra de identidade acima, mas a revisão manual confirma
+ou rejeita a associação, criando `ClassificationMatchReview` e evento
+auditável, sem alterar `ClassificationResult`. Uma execução posterior cria
+novos resultados com novas IDs; previsões antigas e revisões continuam
+consultáveis.
+
+`ManualCategoryAssignment` é separado: utilizador acrescenta ou remove
+categorias no estado curado do momento, com origem/ator e cadeia de revisões.
+Essas correções não alteram `ClassificationResult`, confiança, snapshot nem
+protótipo do modelo. Ao exibir o momento, a interface deve distinguir as
+categorias manuais selecionadas das previsões de cada execução, inclusive
+quando divergem.
+
+Reclassificar sem decodificar é possível apenas quando há artefato compatível
+com o classificador, pré-processamento, fonte e timestamps/regiões necessários.
+O `ClipFrameIndex` global não substitui embeddings por tile. Se compatibilidade
+ou cobertura faltar, a execução informa que precisará decodificar/recalcular e
+não afirma que a biblioteca evitou nova análise visual.
+
+### Interface de curadoria
+
+A biblioteca requer uma vista pesquisável da viagem/vídeos com paginação ou
+carregamento incremental e filtros combináveis: viagem, nome do vídeo, texto de
+transcrição/comentário, categoria manual, categorias previstas,
+intervalo/duração, favoritos, descartados, estado de revisão e origem do
+momento. Deve suportar
+ordenar por tempo-fonte, confiança, data de criação/curadoria e relevância,
+preservando filtros ao abrir um resultado e voltar à lista.
+
+Cada item oferece prévia no player a partir do vídeo original, exibindo
+intervalo-fonte e estado de disponibilidade. A reprodução pode repetir o
+intervalo em loop; controlos de início/fim ajustam limites com precisão
+fracionária, visualização do frame atual e validação contra a duração original.
+Salvar novos limites atualiza apenas `MomentCuration` e gera `CurationEvent`;
+evidências e limites de classificação não são alterados. Disponibilizar
+atalhos de teclado acessíveis, confirmação visual do salvamento e opção de
+cancelar alterações não salvas.
+
+Favoritar e descartar são ações explícitas, reversíveis e distintas: descarte
+remove o item dos resultados padrão, mas pode ser exibido por filtro e
+restaurado. Não apagar fisicamente o momento. Edição de categorias permite
+adicionar/remover várias categorias manuais, criar ou selecionar categorias do
+utilizador e rever previsões por execução. Exibir previsões, confiança,
+classificador/execução e categorias manuais em áreas/estilos distintos; ações
+“aceitar”, “rejeitar” ou “corrigir” não reescrevem o resultado automático.
+
+Alterações de curadoria e correspondências manuais são auditáveis, mantendo
+autor, campo, valor anterior/novo, instante e, opcionalmente, razão. Em conflito
+de gravação, informar que houve edição concorrente e permitir recarregar ou
+resolver sem sobrescrever silenciosamente. Se o original estiver offline, a
+biblioteca ainda mostra metadados, classificações, comentários e curadoria;
+desabilita reprodução e ajuste temporal, sinaliza o vídeo indisponível e
+oferece relocalização/revinculação com validação de fingerprint. Falha de
+salvamento deve preservar o estado visível como não salvo, manter a edição
+pendente e oferecer tentar novamente; nunca apresentar confirmação de sucesso
+sem persistência.
 
 ### Pontuação e capítulos
 
@@ -362,8 +511,11 @@ codificação.
 | Risco | Tratamento recomendado |
 |---|---|
 | Cache atual varia com caminho/mtime e parâmetros que podem misturar análise e pontuação. | Separar chaves por artefato e verificar identidade do original; não alegar cache hit apenas por assinatura nominal. |
-| Cache existente pode conter só transcrição filtrada ou cobertura parcial. | Persistir `coverage`; oferecer backfill do que falta e não rotular parcial como completo. |
+| Cache existente pode conter só transcrição filtrada ou cobertura parcial. | Persistir a cobertura no snapshot importado; backfill cria snapshot derivado e reutiliza artefatos, sem mudar a versão anterior. |
 | `collect_analysis_data` não inclui atualmente todos os arrays de score nem garante embeddings. | Declarar campos como ausentes até armazenamento e indexação serem implementados; não reconstruir score histórico com parâmetros desconhecidos. |
+| Uma nova classificação muda a categoria ou o intervalo associado a um resultado. | Manter `Moment.id` estável; guardar novos resultados e evidências por execução, sugerir ligação por IoU temporal/proveniência e exigir revisão quando ambígua. |
+| Resultado automático e correção humana entram em conflito ou perdem histórico. | Persistir `ClassificationResult` imutável separado de `ManualCategoryAssignment` e `CurationEvent` append-only. |
+| Índice global de frames é usado indevidamente por classificador espacial. | Declarar tipo/cobertura do artefato; embeddings globais e embeddings por tile têm chaves e validade distintas. Recalcular quando não houver artefato compatível. |
 | Unidades e resoluções temporais diferentes. | Segundos fracionários como referência comum, unidade/resolução explícita no snapshot e tolerância documentada. |
 | Arquivo original movido, removido ou substituído. | Separar ID estável do caminho, procurar/revincular original e mostrar snapshot como offline ou desatualizado. |
 | SQLite e arquivos de análise divergem após falha. | Escritas atômicas para payload, transação de catálogo e recuperação/auditoria de referências órfãs. |
@@ -380,8 +532,10 @@ codificação.
   opcionais e extensões desconhecidas.
 - Adaptador lê caches `analysis_v2` e versões antigas de áudio/movimento sem
   apagar dados nem exigir nova inferência.
-- Cache parcial declara cobertura correta; backfill adiciona apenas sinais
-  ausentes e mantém os sinais já válidos.
+- Snapshot parcial declara cobertura correta; backfill cria snapshot derivado,
+  mantém o anterior byte-a-byte e reutiliza referências a artefatos compatíveis.
+- Ativação de snapshot novo exige validação de origem, cobertura, schema,
+  referências e checksums; falha mantém ativo o snapshot anterior.
 - Mudança de nome de categoria, favorito, comentário ou perfil de edição não
   altera a chave nem o payload de análise.
 - Mudança de arquivo/modelo/parâmetro de detector invalida o artefato
@@ -395,10 +549,19 @@ codificação.
 - Momentos aceitam múltiplas categorias e intervalos sobrepostos; impedem
   valores negativos, duração zero e fim além do vídeo.
 - Ajustar in/out, marcar favorito/descarte, comentar ou corrigir categoria não
-  modifica payload do snapshot nem previsões anteriores.
+  modifica payload do snapshot nem previsões anteriores; eventos de curadoria
+  preservam autor e valores anterior/novo.
+- Resultados de duas execuções de classificação coexistem; matching temporal
+  único pode ser sugerido, mas ausência ou ambiguidade não altera identidade
+  nem cria duplicatas automaticamente.
 - Remover/arquivar categoria não elimina histórico de edição ou associação
   manual sem uma decisão explícita.
 - Abrir um vídeo movido permite relocalização e detecta substituição do arquivo.
+- Player em vídeo offline desabilita reprodução/ajuste sem descartar curadoria;
+  falha de salvamento permanece explícita e mantém alterações pendentes.
+- Filtros combinados preservam estado ao abrir/fechar um momento; favoritos e
+  descartes podem ser restaurados e previsões automáticas distinguem-se das
+  categorias manuais.
 
 ### Reuso de análise e edição
 
@@ -416,8 +579,9 @@ codificação.
 - Forçar dispositivo CPU e verificar o dispositivo efetivo de inferência,
   indexação/classificação e encoder; erro de backend CPU não deve selecionar
   GPU silenciosamente.
-- Validar que reclassificar a partir de embeddings não decodifica novamente o
-  original e que snapshots sem embeddings reportam a necessidade de extração.
+- Validar que reclassificar a partir de embeddings compatíveis não decodifica
+  novamente o original; snapshots sem cobertura compatível reportam e executam
+  a extração necessária, sem declarar reuso inexistente.
 - Cobrir snapshots e relações com testes unitários de dados, mais integração
   pequena com um vídeo fixture para testar reprodução/EDL e custo CPU.
 
