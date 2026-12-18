@@ -383,13 +383,14 @@ mantém lista imutável de `ClassificationResult`.
 
 Cada `ClassificationResult` liga uma execução a uma categoria e guarda
 intervalo detetado, confiança/score, unidade ou evidência referenciada e
-eventual ligação a `Moment.id`. O estado do vínculo distingue correspondência
-automática aceita, ambígua, não resolvida e rejeitada. O resultado é histórico
-de modelo, não é uma atribuição curada. A interface pode propor correspondência
-temporal conforme a regra de identidade acima, mas a revisão manual confirma
-ou rejeita a associação, criando `ClassificationMatchReview` e evento
-auditável, sem alterar `ClassificationResult`. Uma execução posterior cria
-novos resultados com novas IDs; previsões antigas e revisões continuam
+eventual proposta de ligação a `Moment.id`. Seu `match_status` descreve
+exclusivamente a correspondência automática: `proposed`, `ambiguous` ou
+`unmatched`. O resultado é imutável e representa apenas a previsão do modelo;
+nunca registra uma decisão humana. A revisão humana é persistida
+exclusivamente em `ClassificationMatchReview`, cujo `decision` é `accept`,
+`reject` ou `unresolved`. A revisão confirma ou rejeita a associação e gera
+evento auditável, sem alterar `ClassificationResult`. Uma execução posterior
+cria novos resultados com novas IDs; previsões antigas e revisões continuam
 consultáveis.
 
 `ManualCategoryAssignment` é separado: utilizador acrescenta ou remove
