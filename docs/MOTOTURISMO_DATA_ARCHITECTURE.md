@@ -123,7 +123,7 @@ pode selecionar vários momentos.
 
 | Entidade | Campos principais | Regras |
 |---|---|---|
-| **Trip** | `id`, `name`, `date_start`, `date_end`, `notes`, `created_at`, `updated_at` | Agrupa gravações; datas e nome são metadados editáveis, não identificadores. |
+| **Trip** | `id`, `name`, `date_start`, `date_end`, `notes`, `created_at`, `updated_at` | Agrupa gravações; datas e nome são metadados editáveis, não identificadores. Datas aceitam `YYYY-MM-DD` (data ISO válida) ou `null`. |
 | **VideoAsset** | `id`, `trip_id`, `original_path`, `display_name`, `duration`, `fps`, `width`, `height`, `file_size`, `mtime`, `content_fingerprint`, `active_snapshot_id` | Representa o original sem copiá-lo ou modificá-lo. Caminho é localizável e pode mudar; o fingerprint deteta substituição/movimentação. `active_snapshot_id` aponta para a versão validada em uso e pode ser trocado atomicamente. |
 | **AnalysisSnapshot** | `id`, `video_id`, `parent_snapshot_id`, `schema_version`, `pipeline_version`, `created_at`, `source_fingerprint`, `analysis_key`, `parameters`, `model_versions`, `device`, `coverage`, `artifact_refs`, `payload_ref`, `content_checksum`, `validation_state` | Assim que `completed`, inclusive com cobertura parcial, é imutável. Apenas `validated` pode ser ativado; isso ocorre pelo ponteiro em `VideoAsset`, nunca por editar o snapshot. |
 | **AnalysisArtifact** | `id`, `video_id`, `kind`, `artifact_key`, `source_fingerprint`, `model_id`, `preprocessing_version`, `sampling`, `format_version`, `timestamps_ref`, `data_ref`, `dimension`, `dtype`, `checksum`, `created_at` | Artefato imutável e reutilizável, independente de snapshots; key inclui fonte e parâmetros necessários para determinar compatibilidade. |
@@ -231,6 +231,11 @@ compatibilidade de fonte/artefatos torna-se `completed`. Só é elegível para
 ativação se a validação confirmar a cobertura exigida pelo consumidor. Uma vez
 concluído, payload, metadados de proveniência e referências são imutáveis;
 `validation_state` e o checksum fazem parte desse registo final.
+O banco reforça os invariantes do snapshot e da correspondência do fingerprint
+por triggers; a aplicação também calcula e revalida os checksums do payload.
+Como o payload é um arquivo externo ao SQLite, ele deve ser tratado como
+imutável pela aplicação: pode ser alterado externamente entre operações, e o
+banco não pode calcular SHA-256 desse arquivo nem impedir alterações externas.
 
 Backfill nunca edita um snapshot concluído. Produz um novo snapshot derivado
 com novo `id`, `parent_snapshot_id` apontando para a base, nova cobertura e
@@ -318,6 +323,17 @@ curadoria residem nele; snapshot/payload permanecem imutáveis e em arquivos
 versionados. Uma referência quebrada ao payload deve ser um erro visível, não
 um snapshot vazio interpretado como válido.
 
+Na implementação SQLite, a inicialização configura `foreign_keys` e
+`recursive_triggers` em cada conexão da biblioteca. As triggers protegem
+snapshots concluídos contra `UPDATE`/`DELETE` e impedem a ativação de snapshots
+inválidos ou de outro vídeo. Como `recursive_triggers` é uma configuração por
+conexão, conexões externas que não a habilitem podem contornar a trigger de
+proteção contra `INSERT OR REPLACE` (a remoção implícita da linha não dispara
+triggers de exclusão nesse caso). Portanto, a garantia de imutabilidade contra
+esse padrão vale para conexões configuradas pela biblioteca; consumidores
+externos devem habilitar `PRAGMA recursive_triggers = ON` e não devem tratar o
+arquivo SQLite como protegido contra escritores que ignorem essa configuração.
+
 ### Estratégia de transição
 
 1. Ler caches legados pelo `VideoAnalysisCache` sem mudar o formato exigido por
@@ -355,6 +371,30 @@ que esse identificador equivale a conteúdo. Para evitar leitura integral a cada
 abertura, armazenar metadados da última verificação e calcular fingerprint
 quando criar o ativo ou quando tamanho/mtime mudarem; documentar o limite dessa
 otimização.
+
+A biblioteca atual compara o fingerprint gravado no catálogo com o declarado
+no snapshot, quando disponível, mas não recalcula a identidade do vídeo físico
+nem assume que caminho/tamanho/`mtime` provam identidade. Essa verificação deve
+ser uma operação explícita do futuro adaptador de ingestão; não calcular hash
+completo ao ativar ou consultar snapshots.
+
+### Requisitos futuros para armazenamento de payload
+
+O adaptador de armazenamento ainda não está implementado. Para publicar um
+payload, deverá escrever primeiro num arquivo temporário no mesmo sistema de
+arquivos do destino, concluir e validar a escrita, e então publicar com rename
+atômico antes de registar a referência no catálogo. Como o rename e a transação
+SQLite não são uma única transação, o adaptador deverá tratar interrupções entre
+essas etapas. Deve ainda:
+
+- identificar snapshots `building` abandonados e permitir recuperação ou
+  marcação explícita de falha, sem apresentá-los como concluídos;
+- localizar payloads órfãos não referenciados e referências de catálogo
+  quebradas, expondo os resultados para auditoria;
+- definir retenção e backups que mantenham payloads referenciados e coordenem
+  o backup do SQLite com os arquivos correspondentes;
+- nunca apagar payloads automaticamente durante a recuperação ou auditoria;
+  qualquer limpeza requer uma política explícita e confirmação separada.
 
 ## Categorias, pontuação, capítulos e EDL
 
