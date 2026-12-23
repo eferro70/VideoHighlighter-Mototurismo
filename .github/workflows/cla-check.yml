@@ -35,7 +35,7 @@ jobs:
     if: github.event_name != 'status' || github.event.context == 'license/cla'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/github-script@v7
+      - uses: actions/github-script@v7.1.0
         with:
           script: |
             const { owner, repo } = context.repo;
