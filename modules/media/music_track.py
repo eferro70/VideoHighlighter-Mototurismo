@@ -114,11 +114,14 @@ def apply_music(video, music, out, mode="replace", music_volume=0.8,
         extra = []
     else:  # duck
         graph = (
-            f"[0:a]asplit=2[key][orig];"
-            f"[1:a]volume={vol:g}[m];"
-            f"[m][key]sidechaincompress="
-            f"threshold=0.05:ratio=10:attack=20:release=400[duck];"
-            f"[orig][duck]amix=inputs=2:duration=first:normalize=0[a]")
+            "[0:a]aformat=sample_fmts=fltp:sample_rates=44100:"
+            "channel_layouts=mono,asplit=2[key][orig];"
+            f"[1:a]aformat=sample_fmts=fltp:sample_rates=44100:"
+            f"channel_layouts=mono,volume={vol:g}[m];"
+            "[m][key]sidechaincompress="
+            "threshold=0.05:ratio=10:attack=20:release=400[duck];"
+            "[orig][duck]amix=inputs=2:duration=first:normalize=0[a]"
+        )
         extra = []
 
     cmd = [ffmpeg_exe(), "-y", "-i", video,

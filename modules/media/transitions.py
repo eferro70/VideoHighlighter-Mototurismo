@@ -639,7 +639,7 @@ def _normalize_filled(src: str, dst: str, width: int, height: int, fps: int,
         "-pix_fmt", "yuv420p", "-profile:v", "high",
         "-g", str(fps * 2), "-keyint_min", str(fps), "-sc_threshold", "0",
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-        "-fps_mode", "cfr", "-max_muxing_queue_size", "1024",
+        "-max_muxing_queue_size", "1024",
         "-fflags", "+genpts", "-avoid_negative_ts", "make_zero",
     ]
     if with_silence:
@@ -890,7 +890,7 @@ def _join_run(paths: list[str], out: str, fps: int) -> str:
          "-i", listing,
          "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
          "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-         "-fps_mode", "cfr", "-r", str(fps),
+         "-r", str(fps),
          "-video_track_timescale", "90000",
          "-fflags", "+genpts", "-avoid_negative_ts", "make_zero", out],
         capture_output=True, text=True, encoding="utf-8", errors="replace",

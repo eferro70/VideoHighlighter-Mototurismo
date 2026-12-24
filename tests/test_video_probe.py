@@ -78,7 +78,7 @@ def rotated_clip(plain_clip, tmp_path_factory):
     except (OSError, subprocess.CalledProcessError):
         pass
     try:
-        _ffmpeg("-i", plain_clip, "-metadata:s:v:0", "rotate=90", "-c", "copy", out)
+        _ffmpeg("-i", plain_clip, "-metadata:s:v:0", "rotate=270", "-c", "copy", out)
         if _raw_rotation(out) is not None:
             return out
     except (OSError, subprocess.CalledProcessError):
