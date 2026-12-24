@@ -63,7 +63,12 @@ def test_garbage_falls_back_to_zero(monkeypatch):
     # cv2 fallback to contribute nothing.
     import cv2
 
-    monkeypatch.setattr(cv2, "VideoCapture", lambda *_: (_ for _ in ()).throw(RuntimeError()))
+    monkeypatch.setattr(
+        cv2,
+        "VideoCapture",
+        lambda *_: (_ for _ in ()).throw(RuntimeError()),
+        raising=False,
+    )
     assert encoder_select.probe_video_size("c.mp4") == (0, 0)
 
 
