@@ -356,6 +356,51 @@ arquivo SQLite como protegido contra escritores que ignorem essa configuração.
    e política explícita; não excluir automaticamente caches antigos, originais
    ou snapshots ainda referenciados.
 
+### Integração com o pipeline de análise
+
+A integração com `run_highlighter()` utiliza o argumento opcional
+`analysis_callback`. Esse mecanismo permite entregar os dados da análise à
+biblioteca de mototurismo sem acoplar o pipeline de processamento à persistência
+SQLite ou ao formato dos snapshots.
+
+O contrato de entrega é:
+
+- O callback é executado depois da análise e dos backfills disponíveis, antes
+  da seleção editorial de segmentos e da montagem do vídeo.
+- Recebe os argumentos nomeados `video_path`, `analysis_data`,
+  `analysis_parameters` e `from_cache`.
+- `analysis_data` é uma cópia profunda dos dados coletados ou recuperados do
+  cache. A entrega acrescenta `cache_complete = true` e os parâmetros de
+  análise utilizados. Alterações feitas pelo consumidor não modificam os dados
+  internos do pipeline.
+- `from_cache` indica se os dados foram recuperados do cache de análise
+  existente (`true`) ou coletados durante a execução atual (`false`).
+- Com o callback habilitado, a coleta dos dados ocorre mesmo quando
+  `use_cache=False`. Nesse caso, o pipeline não grava uma nova entrada no cache
+  legado apenas para atender ao callback.
+- A gravação no cache legado permanece independente da entrega externa. Uma
+  falha nessa gravação é registrada, mas não impede a entrega dos dados ao
+  callback.
+- Se a coleta necessária à entrega falhar, ou não houver dados disponíveis,
+  a execução sinaliza `AnalysisCallbackError`. Exceções do consumidor também
+  são encapsuladas nessa exceção, preservando a causa original.
+- O erro do callback é propagado inclusive no processamento em lote, em vez
+  de ser tratado como uma falha comum de processamento de um vídeo.
+- Se o processamento for cancelado antes da entrega, o callback não é chamado.
+
+O callback é uma fronteira de integração, não uma etapa editorial. Ele não
+seleciona segmentos, não altera classificações e não define formatos de
+montagem. A camada consumidora é responsável por validar a origem e a cobertura
+da análise e por persistir snapshots segundo as regras de versionamento,
+integridade e imutabilidade desta arquitetura.
+
+A implementação do contrato está em
+`modules/mototurismo/analysis/callback.py`; sua integração com o processamento
+está em `pipeline.py`. Os testes específicos estão em
+`tests/test_pipeline_analysis_callback.py`. A validação estrutural desses
+testes não substitui um teste de integração com o pipeline completo e suas
+dependências de processamento de vídeo.
+
 ### Versionamento e invalidação
 
 Versionar separadamente o schema do catálogo, schema do snapshot, pipeline,

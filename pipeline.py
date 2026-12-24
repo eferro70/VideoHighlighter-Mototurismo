@@ -1,4 +1,8 @@
 # pipeline.py
+from modules.mototurismo.analysis.callback import (
+    AnalysisCallbackError,
+    deliver_analysis_callback,
+)
 import os
 import time
 import subprocess
@@ -315,7 +319,7 @@ def _ollama_preflight(gui_config):
 
 def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     log_fn=print, progress_fn=None, cancel_flag=None,
-                    preview_fn=None, timeline_fn=None):
+                    preview_fn=None, timeline_fn=None, analysis_callback=None):
     """
     Process single video or multiple videos for highlight generation.
     
@@ -329,6 +333,10 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         timeline_fn: Optional callback(video_path, analysis_data) used to open
             the timeline viewer. The GUI passes one that marshals to the Qt main
             thread; when omitted (CLI/sidecar) the viewer is opened inline.
+        analysis_callback: Optional keyword callback receiving video_path,
+            analysis_data, analysis_parameters and from_cache after analysis
+            and backfills, before editorial segment selection. Callback errors
+            are propagated as AnalysisCallbackError.
 
     Returns:
         str (single output path) or list of tuples [(input_path, output_path), ...]
@@ -388,6 +396,7 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     cancel_flag=cancel_flag,
                     preview_fn=preview_fn,
                     timeline_fn=timeline_fn,
+                    analysis_callback=analysis_callback,
                 )
                 results.append((single_video_path, result))
                 
@@ -399,6 +408,8 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     log_fn(f"✅ Completed {idx}/{total_videos}: {done_name}")
                 else:
                     log_fn(f"⚠️ Failed {idx}/{total_videos}: {os.path.basename(single_video_path)}")
+            except AnalysisCallbackError:
+                raise
             except Exception as e:
                 log_fn(f"❌ Error processing {single_video_path}: {e}")
                 results.append((single_video_path, None))
@@ -1625,25 +1636,27 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
             except Exception as e:
                 log(f"⚠️ Could not cache the backfilled actions: {e}")
 
-        # ========== SAVE TO CACHE IF NOT USING CACHE ==========
-        if not using_cache and use_cache and not (cancel_flag and cancel_flag.is_set()):
+        # ========== BUILD ANALYSIS DATA ==========
+        analysis_data = cached_data if using_cache else None
+
+        if (not using_cache
+                and (use_cache or analysis_callback is not None)
+                and not (cancel_flag and cancel_flag.is_set())):
             try:
-                # Determine if we should cache only keyword segments
                 keyword_segments_only = bool(SEARCH_KEYWORDS and USE_TRANSCRIPT)
-                
-                # Collect analysis data with keyword filtering if needed
+
                 analysis_data = collect_analysis_data(
                     video_path=processed_video_path,
-                    video_duration=float(video_duration),  # Ensure float
-                    fps=float(fps),  # Ensure float
+                    video_duration=float(video_duration),
+                    fps=float(fps),
                     transcript_segments=transcript_segments,
                     object_detections=object_detections,
                     action_detections=action_detections,
                     action_detections_all=all_action_detections,
                     scenes=scenes,
-                    motion_events=[float(t) for t in motion_events],  # Convert numpy floats
-                    motion_peaks=[float(t) for t in motion_peaks],  # Convert numpy floats
-                    audio_peaks=[float(t) for t in audio_peaks],  # Convert numpy floats
+                    motion_events=[float(t) for t in motion_events],
+                    motion_peaks=[float(t) for t in motion_peaks],
+                    audio_peaks=[float(t) for t in audio_peaks],
                     source_lang=TRANSCRIPT_SOURCE_LANG,
                     waveform_data=waveform_data,
                     keyword_segments_only=keyword_segments_only,
@@ -1657,24 +1670,65 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     motion_curve=motion_curve,
                     motion_stops=motion_stops,
                 )
-                
-                # Add analysis parameters for future validation
                 analysis_data["analysis_parameters"] = analysis_params
-                
-                # Save to cache with signature-based naming
-                cache = VideoAnalysisCache(cache_dir=gui_config.get("cache_dir", "./cache"))
-                cache.save(processed_video_path, analysis_data, params=analysis_params)
-                
-                if keyword_segments_only:
-                    log(f"✅ Analysis results cached (keyword-filtered: {len(analysis_data['transcript']['segments'])} segments, language: {TRANSCRIPT_SOURCE_LANG})")
-                else:
-                    log(f"✅ Analysis results cached (full transcript: {len(analysis_data['transcript']['segments'])} segments, language: {TRANSCRIPT_SOURCE_LANG})")
-                
+
             except Exception as e:
-                log(f"⚠️ Failed to save cache: {e}")
+                log(f"⚠️ Failed to collect analysis data: {e}")
                 import traceback
                 log(f"Full error: {traceback.format_exc()}")
+
+                if analysis_callback is not None:
+                    raise AnalysisCallbackError(
+                        f"Could not collect analysis data: {e}"
+                    ) from e
+
+            else:
+                # Save to the legacy cache only when enabled.
+                if use_cache:
+                    try:
+                        cache = VideoAnalysisCache(
+                            cache_dir=gui_config.get("cache_dir", "./cache")
+                        )
+                        cache.save(
+                            processed_video_path,
+                            analysis_data,
+                            params=analysis_params,
+                        )
+
+                        if keyword_segments_only:
+                            log(
+                                f"✅ Analysis results cached "
+                                f"(keyword-filtered: "
+                                f"{len(analysis_data['transcript']['segments'])} "
+                                f"segments, language: {TRANSCRIPT_SOURCE_LANG})"
+                            )
+                        else:
+                            log(
+                                f"✅ Analysis results cached "
+                                f"(full transcript: "
+                                f"{len(analysis_data['transcript']['segments'])} "
+                                f"segments, language: {TRANSCRIPT_SOURCE_LANG})"
+                            )
+                    except Exception as e:
+                        log(f"⚠️ Failed to save legacy cache: {e}")
+                        import traceback
+                        log(f"Full error: {traceback.format_exc()}")
+                else:
+                    log("✅ Analysis data collected for external persistence.")
+
         # ========== END CACHE SAVE ==========
+
+        # Deliver the complete analysis to the external persistence layer.
+        if analysis_callback is not None and not (
+            cancel_flag and cancel_flag.is_set()
+        ):
+            deliver_analysis_callback(
+                callback=analysis_callback,
+                video_path=processed_video_path,
+                analysis_data=analysis_data,
+                analysis_parameters=analysis_params,
+                from_cache=using_cache,
+            )
 
         # ========== AVOID: locate the person(s) to avoid ==========
         if AVOID_ENABLED and AVOID_IDS:
@@ -2925,6 +2979,8 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
 
         return OUTPUT_FILE
 
+    except AnalysisCallbackError:
+        raise
     except RuntimeError as e:
         # This handles our cancellation exceptions
         log(f"⏹️ Pipeline cancelled: {e}")
