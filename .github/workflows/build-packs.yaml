@@ -44,8 +44,8 @@ jobs:
         # default. Add it back to the list to compare again.
         variant: [packs]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v4.4.0
+      - uses: actions/setup-python@v5.6.0
         with:
           python-version: '3.12'
       - name: Install dependencies
@@ -390,7 +390,7 @@ jobs:
           exit $s.ExitCode
       - name: Upload smoke reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v4.6.2
         with:
           name: smoke-test-${{ matrix.variant }}
           path: |
@@ -403,7 +403,7 @@ jobs:
         # On its own, so trying it is one small download rather than the
         # whole out/ folder.
         if: matrix.variant == 'packs'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v4.6.2
         with:
           name: installer
           path: out/VideoHighlighter-Setup-packs.exe
@@ -411,7 +411,7 @@ jobs:
           retention-days: 7
       - name: Upload core and packs
         if: matrix.variant == 'packs'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v4.6.2
         with:
           name: packs-and-core
           path: out/

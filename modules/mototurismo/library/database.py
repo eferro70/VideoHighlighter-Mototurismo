@@ -1,0 +1,144 @@
+"""SQLite connection setup and transactional migration runner."""
+
+from __future__ import annotations
+
+import math
+import numbers
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Iterator
+
+from modules.mototurismo.library.errors import MigrationError
+from modules.mototurismo.library.migrations import MIGRATIONS
+from modules.mototurismo.library.paths import database_path
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@contextmanager
+def transaction(
+    connection: sqlite3.Connection, mode: str = "IMMEDIATE"
+) -> Iterator[sqlite3.Connection]:
+    """Run a top-level transaction; nested transactions are not supported."""
+    if mode not in {"DEFERRED", "IMMEDIATE", "EXCLUSIVE"}:
+        raise ValueError(f"Unsupported transaction mode: {mode}")
+    if connection.in_transaction:
+        raise sqlite3.ProgrammingError("Nested transactions are not supported")
+    connection.execute(f"BEGIN {mode}")
+    try:
+        yield connection
+    except BaseException:
+        try:
+            connection.rollback()
+        except BaseException:
+            pass
+        raise
+    else:
+        try:
+            connection.commit()
+        except BaseException:
+            try:
+                connection.rollback()
+            except BaseException:
+                pass
+            raise
+
+
+def migrate(connection: sqlite3.Connection) -> None:
+    """Validate migration history and apply pending migrations atomically."""
+    with transaction(connection, "EXCLUSIVE"):
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                checksum TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            )
+            """
+        )
+
+        applied = {
+            row["version"]: (row["name"], row["checksum"])
+            for row in connection.execute(
+                "SELECT version, name, checksum FROM schema_migrations"
+            )
+        }
+        known_versions = {migration.VERSION for migration in MIGRATIONS}
+        expected_versions = [migration.VERSION for migration in MIGRATIONS]
+        versions = sorted(applied)
+
+        if versions != expected_versions[:len(versions)]:
+            raise MigrationError("Database migration history is not contiguous")
+
+        unknown = set(applied) - known_versions
+        if unknown:
+            raise MigrationError(
+                f"Database contains unknown migration versions: {sorted(unknown)}"
+            )
+
+        for migration in MIGRATIONS:
+            expected = (migration.NAME, migration.checksum())
+            if migration.VERSION in applied:
+                if applied[migration.VERSION] != expected:
+                    raise MigrationError(
+                        f"Applied migration {migration.VERSION} does not match "
+                        "the migration source"
+                    )
+                continue
+
+            migration.upgrade(connection)
+            connection.execute(
+                """
+                INSERT INTO schema_migrations(version, name, checksum, applied_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (migration.VERSION, migration.NAME, expected[1], utc_now()),
+            )
+
+
+def connect_database(
+    path: str | os.PathLike[str] | None = None, *, timeout: float = 5.0
+) -> sqlite3.Connection:
+    """Open and migrate a library database at a durable per-user path.
+
+    ``path`` is injectable for tests. The default is platform data storage,
+    never the project root or current working directory.
+    """
+    if isinstance(timeout, bool) or not isinstance(timeout, (numbers.Real, Decimal)):
+        raise ValueError("timeout must be a finite, non-negative number")
+    try:
+        timeout_seconds = float(timeout)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError(
+            "timeout must be a finite, non-negative number"
+        ) from exc
+    if not math.isfinite(timeout_seconds) or timeout_seconds < 0:
+        raise ValueError("timeout must be a finite, non-negative number")
+
+    target = database_path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(
+        str(target),
+        timeout=timeout_seconds,
+        isolation_level=None,
+    )
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA recursive_triggers = ON")
+        connection.execute(
+            f"PRAGMA busy_timeout = {int(timeout_seconds * 1000)}"
+        )
+        if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+            raise RuntimeError("SQLite foreign key enforcement is unavailable")
+        migrate(connection)
+    except BaseException:
+        connection.close()
+        raise
+    return connection

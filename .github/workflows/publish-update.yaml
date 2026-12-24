@@ -70,12 +70,12 @@ jobs:
             echo "::error::release $VERSION is still a draft. Publish it first: people who cannot update in place are sent there."
             exit 1
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4.4.0
         with:
           # The tag, not main: the signature must verify against the public
           # key this release was built with, whatever main carries today.
           ref: ${{ inputs.version }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5.6.0
         with:
           python-version: '3.12'
       - run: pip install cryptography certifi
