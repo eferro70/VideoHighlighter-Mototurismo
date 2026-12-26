@@ -111,7 +111,7 @@ class TemporalStreamScope:
             intervals = tuple(coverage_intervals)
             if any(not isinstance(item, TemporalInterval) for item in intervals):
                 raise TypeError("coverage_intervals must contain TemporalInterval objects")
-            intervals = _normalise_intervals(intervals)
+            intervals = normalise_intervals(intervals)
 
         object.__setattr__(self, "coverage_intervals", intervals)
         object.__setattr__(self, "method", method)
@@ -460,7 +460,7 @@ def _common_coverage_duration(
     return sum(end - start for start, end in common)
 
 
-def _normalise_intervals(
+def normalise_intervals(
     intervals: tuple[TemporalInterval, ...],
 ) -> tuple[TemporalInterval, ...]:
     ordered = sorted(intervals, key=lambda interval: (interval.start_seconds, interval.end_seconds))
@@ -475,6 +475,9 @@ def _normalise_intervals(
         else:
             merged.append(interval)
     return tuple(merged)
+
+# Backward compatibility for existing internal consumers.
+_normalise_intervals = normalise_intervals
 
 
 def _intersect_intervals(
