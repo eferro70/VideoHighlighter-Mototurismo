@@ -423,3 +423,75 @@ def test_cancel_on_the_intel_route(run):
     with pytest.raises(tr.TranscriptionCancelled):
         run["go"](pipe, should_cancel=lambda: len(pipe.calls) > 0)
     assert time.time() - t < 1.0
+
+
+
+def test_cancelled_worker_waiting_for_pipeline_lock_never_starts_inference():
+    pipe = _Pipe()
+    m = _model(pipe)
+    m._lock.acquire()
+    outcome = []
+
+    def run():
+        try:
+            m._decode([0.0] * 16000, "en", lambda _f: None,
+                      lambda: True, 0.01)
+        except BaseException as e:
+            outcome.append(e)
+
+    caller = threading.Thread(target=run)
+    caller.start()
+    # Wait until the helper worker has had time to start and block on _lock.
+    deadline = time.time() + 1.0
+    while time.time() < deadline and not any(
+            t.name == "whisper-openvino" and t.is_alive()
+            for t in threading.enumerate()):
+        time.sleep(0.005)
+    assert any(t.name == "whisper-openvino" and t.is_alive()
+               for t in threading.enumerate())
+
+    caller.join(1.0)
+    assert not caller.is_alive()
+    assert outcome and isinstance(outcome[0], wov.Cancelled)
+
+    # Once the lock is released, the abandoned worker must observe the
+    # cancellation gate rather than invoking the pipeline.
+    m._lock.release()
+    deadline = time.time() + 1.0
+    while time.time() < deadline and any(
+            t.name == "whisper-openvino" and t.is_alive()
+            for t in threading.enumerate()):
+        time.sleep(0.005)
+    assert pipe.calls == []
+
+
+def test_cancel_after_inference_started_discards_result():
+    entered = threading.Event()
+    release = threading.Event()
+
+    class BlockingPipe:
+        def generate(self, samples, **kwargs):
+            entered.set()
+            release.wait(2.0)
+            return types.SimpleNamespace(
+                language="en",
+                chunks=[_chunk("must be discarded", 0.0, 1.0)])
+
+    m = _model(BlockingPipe())
+    outcome = []
+
+    def run():
+        try:
+            outcome.append(m.transcribe(
+                np.zeros(16000, np.float32),
+                should_cancel=lambda: entered.is_set(),
+                poll=0.01))
+        except BaseException as e:
+            outcome.append(e)
+
+    caller = threading.Thread(target=run)
+    caller.start()
+    caller.join(1.0)
+    assert not caller.is_alive()
+    assert outcome and isinstance(outcome[0], wov.Cancelled)
+    release.set()

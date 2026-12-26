@@ -266,13 +266,18 @@ class OpenVINOWhisper:
         self._speed = _ASSUMED_SPEED
         self._lock = threading.Lock()
 
-    def _generate(self, samples, language: Optional[str]):
+    def _generate(self, samples, language: Optional[str], before_generate=None):
         kwargs = dict(task="transcribe", return_timestamps=True)
         if getattr(self, "_words", False):
             kwargs["word_timestamps"] = True
         if language and language != "auto":
             kwargs["language"] = f"<|{language}|>"
         with self._lock:
+            # The caller can cancel while this worker is waiting for the
+            # pipeline lock. Check at the last possible point before starting
+            # device work, while the cancellation gate is held atomically.
+            if before_generate is not None and not before_generate():
+                raise Cancelled("Transcription cancelled before inference")
             return self._pipe.generate(samples, **kwargs)
 
     def transcribe(self, audio, language: Optional[str] = "en",
@@ -348,10 +353,27 @@ class OpenVINOWhisper:
         ``transcribe``."""
         seconds = len(samples) / SAMPLE_RATE
         box: Dict = {}
+        gate_lock = threading.Lock()
+        cancelled = [False]
+
+        def begin_generate():
+            # Called only after the worker owns the pipeline lock. Whichever
+            # wins this gate defines the ordering: either cancellation wins
+            # and inference never starts, or inference has already started
+            # and its eventual result will be discarded by the caller.
+            with gate_lock:
+                if cancelled[0]:
+                    return False
+                return True
+
+        def cancel_waiting_worker():
+            with gate_lock:
+                cancelled[0] = True
 
         def work():
             try:
-                box["result"] = self._generate(samples, language)
+                box["result"] = self._generate(
+                    samples, language, before_generate=begin_generate)
             except BaseException as e:  # noqa: BLE001 - handed to the caller
                 box["error"] = e
 
@@ -362,6 +384,9 @@ class OpenVINOWhisper:
         while worker.is_alive():
             worker.join(poll)
             if should_cancel and should_cancel():
+                # This also prevents a worker that has not yet acquired the
+                # pipeline lock from starting a late inference after we return.
+                cancel_waiting_worker()
                 raise Cancelled("Transcription cancelled")
             on_frac(min(0.95, (time.time() - t0) / expected))
         if "error" in box:
