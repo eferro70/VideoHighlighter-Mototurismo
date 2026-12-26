@@ -432,8 +432,12 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
         abort_if_cancelled()
 
     all_segments = []
+    chunk_offset = 0.0
     try:
         for idx, chunk in enumerate(chunks):
+            # Measure each decoded chunk; requested segment_time is not a reliable
+            # substitute for its actual duration (especially at the final chunk).
+            chunk_audio = whisper.load_audio(chunk)
             report(idx, 0.0)
             abort_if_cancelled()
 
@@ -468,7 +472,7 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
             if ov_model is not None:
                 try:
                     result = ov_model.transcribe(
-                        whisper.load_audio(chunk), language=language,
+                        chunk_audio, language=language,
                         on_frac=lambda f, _i=idx: tick(f, _i))
                 except TranscriptionCancelled:
                     raise
@@ -481,7 +485,7 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
                 if result is None:
                     with _whisper_cancellation(model, abort_if_cancelled):
                         with _whisper_progress(lambda f, _i=idx: tick(f, _i)):
-                            result = model.transcribe(chunk, **transcribe_params)
+                            result = model.transcribe(chunk_audio, **transcribe_params)
             except TranscriptionCancelled:
                 raise
             except (RuntimeError, NotImplementedError) as e:
@@ -513,8 +517,6 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
             # speech lost behind it; that stretch is decoded again from a
             # little further in (modules/audio/loop_recovery.py).
             if any(loop_recovery.is_loop(s) for s in segments):
-                chunk_audio = whisper.load_audio(chunk)
-
                 def redecode(start, end, _audio=chunk_audio):
                     abort_if_cancelled()
                     piece = _audio[int(start * 16000):int(end * 16000)]
@@ -544,7 +546,7 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
                 abort_if_cancelled()
                 try:
                     align = whisper_aligner(
-                        cpu_model(), whisper.load_audio(chunk),
+                        cpu_model(), chunk_audio,
                         detected_lang if detected_lang != "unknown" else language)
                 except Exception as e:  # noqa: BLE001 - keep Whisper's times
                     print(f"segment_timing: no aligner for {chunk}: {type(e).__name__}: {e}")
@@ -554,7 +556,7 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
             # Offset for proper timestamps. Loops come out next, while
             # Whisper's own no-speech numbers are still on each segment
             # (modules/audio/transcript_cleanup.py).
-            offset = idx * chunk_length
+            offset = chunk_offset
             for seg in clean_segments(segments):
                 text = seg["text"].strip()
 
@@ -564,6 +566,7 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
                         "end": float(seg["end"]) + offset,
                         "text": text
                     })
+            chunk_offset += len(chunk_audio) / 16000.0
     finally:
         # Also on cancel: the chunks are a copy of the audio, and leaving
         # gigabytes of .wav next to the video is not what "cancel" should mean.
