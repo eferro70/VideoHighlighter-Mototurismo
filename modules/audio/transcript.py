@@ -6,6 +6,8 @@ import re
 import contextlib
 import subprocess
 import time
+import shutil
+import tempfile
 
 from modules.system.cuda_check import cuda_usable
 from modules.audio.transcript_cleanup import clean_segments
@@ -248,19 +250,13 @@ def split_audio(video_file, chunk_length=600, should_cancel=None):
     step alone is a minute or two, and a Cancel that is only noticed afterwards
     is a Cancel the user does not believe in.
     """
-    # Get the directory where the video is located
+    # Each invocation owns a private directory. Never remove or reuse chunks
+    # beside the source video: concurrent runs of the same file must not
+    # interfere with one another.
     video_dir = os.path.dirname(os.path.abspath(video_file))
-    base, _ = os.path.splitext(os.path.basename(video_file))
-    
-    # The segment muxer reads the output name as a printf pattern, so a `%` in
-    # the folder or file name ("0% ...") is taken as a format and the split
-    # fails. `%%` is its literal percent; the files it writes carry a single one.
-    out_pattern = os.path.join(video_dir, base).replace("%", "%%") + "_chunk_%03d.wav"
+    temp_dir = tempfile.mkdtemp(prefix=".transcript_chunks_", dir=video_dir)
+    out_pattern = os.path.join(temp_dir, "chunk_%03d.wav")
 
-    # Remove old chunks if they exist (safety cleanup)
-    _remove_chunks(video_dir, base)
-
-    # Use ffmpeg to split into fixed-length WAV files
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error",
         "-i", video_file,
@@ -268,29 +264,39 @@ def split_audio(video_file, chunk_length=600, should_cancel=None):
         "-c:a", "pcm_s16le", "-ar", "16000",
         out_pattern
     ]
-    if should_cancel is None:
-        subprocess.run(cmd, check=True)
-    else:
-        proc = subprocess.Popen(cmd)
-        while proc.poll() is None:
-            if should_cancel():
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                # Whatever it had written is a half-split video, not a result.
-                _remove_chunks(video_dir, base)
-                raise TranscriptionCancelled("Cancelled while splitting audio")
-            time.sleep(0.1)
-        if proc.returncode != 0:
-            raise subprocess.CalledProcessError(proc.returncode, cmd)
 
-    # Return full paths to chunks in the video's directory
-    chunks = [os.path.join(video_dir, f) for f in os.listdir(video_dir) 
-              if f.startswith(base + "_chunk_") and f.endswith(".wav")]
-    
-    return sorted(chunks)
+    try:
+        if should_cancel is None:
+            subprocess.run(cmd, check=True)
+        else:
+            proc = subprocess.Popen(cmd)
+            while proc.poll() is None:
+                if should_cancel():
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                    raise TranscriptionCancelled("Cancelled while splitting audio")
+                time.sleep(0.1)
+
+            if proc.returncode != 0:
+                raise subprocess.CalledProcessError(proc.returncode, cmd)
+
+        chunks = sorted(
+            os.path.join(temp_dir, name)
+            for name in os.listdir(temp_dir)
+            if name.startswith("chunk_") and name.endswith(".wav")
+        )
+        if not chunks:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        return chunks
+    except BaseException:
+        # FFmpeg can fail after writing one or more segments. They are
+        # incomplete output, not reusable chunks, and must not survive.
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise
 
 def get_transcript_segments(video_file, model_name="small", progress_fn=None, log_fn=print,
                            chunk_length=600, cleanup=True, language="en",
@@ -529,11 +535,18 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
         # gigabytes of .wav next to the video is not what "cancel" should mean.
         if cleanup:
             log_fn("🧹 Cleaning up chunk files...")
-            for f in chunks:
-                try:
-                    os.remove(f)
-                except OSError:
-                    pass
+            if chunks:
+                chunk_dir = os.path.dirname(chunks[0])
+                if os.path.basename(chunk_dir).startswith(".transcript_chunks_"):
+                    shutil.rmtree(chunk_dir, ignore_errors=True)
+                else:
+                    # Keep compatibility with callers/tests that provide
+                    # externally managed chunk paths.
+                    for f in chunks:
+                        try:
+                            os.remove(f)
+                        except OSError:
+                            pass
 
     # Again across the whole video: a run of one repeated line can straddle
     # the boundary between two chunks.
