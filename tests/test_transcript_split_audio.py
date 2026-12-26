@@ -79,23 +79,37 @@ def test_split_audio_removes_output_when_cancelled(tmp_path, monkeypatch):
 
 
 def test_concurrent_splits_do_not_share_or_overwrite_chunks(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    rendezvous = Barrier(2)
     patterns = []
 
     def fake_run(command, check):
         pattern = _output_pattern(command)
         patterns.append(pattern)
         folder = os.path.dirname(pattern)
+        # Both invocations must have reached FFmpeg before either writes.
+        rendezvous.wait(timeout=5)
         (tmp_path / os.path.basename(folder) / "chunk_000.wav").write_bytes(
-            str(len(patterns)).encode()
+            os.path.basename(folder).encode()
         )
 
     monkeypatch.setattr(tr.subprocess, "run", fake_run)
 
-    first = tr.split_audio(str(tmp_path / "same_video.mp4"))
-    second = tr.split_audio(str(tmp_path / "same_video.mp4"))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(tr.split_audio, str(tmp_path / "same_video.mp4"))
+            for _ in range(2)
+        ]
+        first, second = (future.result(timeout=10) for future in futures)
 
     assert len(first) == len(second) == 1
     assert first[0] != second[0]
     assert os.path.dirname(first[0]) != os.path.dirname(second[0])
-    assert open(first[0], "rb").read() == b"1"
-    assert open(second[0], "rb").read() == b"2"
+    assert open(first[0], "rb").read() == os.path.basename(
+        os.path.dirname(first[0])
+    ).encode()
+    assert open(second[0], "rb").read() == os.path.basename(
+        os.path.dirname(second[0])
+    ).encode()
