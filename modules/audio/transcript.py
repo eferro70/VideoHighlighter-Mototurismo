@@ -56,6 +56,29 @@ class _ForwardingBar:
 
 
 @contextlib.contextmanager
+@contextlib.contextmanager
+def _whisper_cancellation(model, abort_if_cancelled):
+    """Check cancellation at every Whisper 30-second decode boundary.
+
+    Whisper's tqdm updates are skipped for no-speech windows, so cancellation
+    cannot depend on progress callbacks. Wrapping decode also covers silent
+    windows and the CPU recovery calls that use the same model.
+    """
+    original = model.decode
+
+    def cancellable_decode(*args, **kwargs):
+        abort_if_cancelled()
+        result = original(*args, **kwargs)
+        abort_if_cancelled()
+        return result
+
+    model.decode = cancellable_decode
+    try:
+        yield
+    finally:
+        model.decode = original
+
+
 def _whisper_progress(on_frac):
     """Route Whisper's own per-chunk progress to ``on_frac`` for the duration.
 
@@ -450,8 +473,9 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
                     cpu_model()
             try:
                 if result is None:
-                    with _whisper_progress(lambda f, _i=idx: tick(f, _i)):
-                        result = model.transcribe(chunk, **transcribe_params)
+                    with _whisper_cancellation(model, abort_if_cancelled):
+                        with _whisper_progress(lambda f, _i=idx: tick(f, _i)):
+                            result = model.transcribe(chunk, **transcribe_params)
             except (RuntimeError, NotImplementedError) as e:
                 if device != "mps":
                     raise
@@ -461,8 +485,9 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
                        f"continuing on the processor")
                 model, device = whisper.load_model(model_name, device="cpu"), "cpu"
                 transcribe_params.pop("fp16", None)
-                with _whisper_progress(lambda f, _i=idx: tick(f, _i)):
-                    result = model.transcribe(chunk, **transcribe_params)
+                with _whisper_cancellation(model, abort_if_cancelled):
+                    with _whisper_progress(lambda f, _i=idx: tick(f, _i)):
+                        result = model.transcribe(chunk, **transcribe_params)
 
             report(idx, 1.0)
 
@@ -490,7 +515,8 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
                             piece, language=language,
                             on_frac=lambda _f: abort_if_cancelled())
                     else:
-                        got = model.transcribe(piece, **transcribe_params)
+                        with _whisper_cancellation(model, abort_if_cancelled):
+                            got = model.transcribe(piece, **transcribe_params)
                     return [dict(s, start=float(s["start"]) + start,
                                  end=float(s["end"]) + start)
                             for s in got.get("segments", [])]
