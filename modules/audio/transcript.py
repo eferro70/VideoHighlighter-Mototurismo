@@ -56,7 +56,6 @@ class _ForwardingBar:
 
 
 @contextlib.contextmanager
-@contextlib.contextmanager
 def _whisper_cancellation(model, abort_if_cancelled):
     """Check cancellation at every Whisper 30-second decode boundary.
 
@@ -79,6 +78,7 @@ def _whisper_cancellation(model, abort_if_cancelled):
         model.decode = original
 
 
+@contextlib.contextmanager
 def _whisper_progress(on_frac):
     """Route Whisper's own per-chunk progress to ``on_frac`` for the duration.
 
