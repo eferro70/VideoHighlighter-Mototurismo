@@ -205,7 +205,7 @@ class TestTheOnDemandRunnerTranslatesIt:
 
 
 class TestCancelDoesNotDependOnProgress:
-    def test_silent_windows_are_still_interruptible(self, run):
+    def test_silent_windows_are_still_interruptible(self, run, monkeypatch):
         cancelled = {"now": False}
 
         def on_step():
@@ -220,7 +220,7 @@ class TestCancelDoesNotDependOnProgress:
 
         model = SilentModel(on_step=on_step)
         run["model"] = model
-        tr.whisper.load_model = lambda *a, **k: model
+        monkeypatch.setattr(tr.whisper, "load_model", lambda *a, **k: model, raising=False)
         with pytest.raises(tr.TranscriptionCancelled):
             tr.get_transcript_segments(
                 str(run.get("video", "movie.mp4")),
