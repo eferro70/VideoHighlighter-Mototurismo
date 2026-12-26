@@ -48,13 +48,17 @@ class _Model:
         self.on_step = on_step
         self.windows_decoded = 0
 
+    def decode(self, *args, **kwargs):
+        self.windows_decoded += 1
+        if self.on_step:
+            self.on_step()
+        return None
+
     def transcribe(self, chunk, **params):
         wt = sys.modules["whisper.transcribe"]
         with wt.tqdm.tqdm(total=self.steps, unit="frames", disable=False) as bar:
             for _ in range(self.steps):
-                self.windows_decoded += 1
-                if self.on_step:
-                    self.on_step()
+                self.decode(None)
                 bar.update(1)
         return {"language": "en", "segments": [SEGMENT]}
 
@@ -197,3 +201,42 @@ class TestTheOnDemandRunnerTranslatesIt:
         assert seen["predicate"]() is False
         event.set()
         assert seen["predicate"]() is True
+
+
+
+class TestCancelDoesNotDependOnProgress:
+    def test_silent_windows_are_still_interruptible(self, run):
+        cancelled = {"now": False}
+
+        def on_step():
+            cancelled["now"] = True
+
+        # A silent Whisper window does not call tqdm.update(). The fake model
+        # deliberately invokes decode without advancing the progress bar.
+        class SilentModel(_Model):
+            def transcribe(self, chunk, **params):
+                self.decode(None)
+                return {"language": "en", "segments": [SEGMENT]}
+
+        model = SilentModel(on_step=on_step)
+        run["model"] = model
+        tr.whisper.load_model = lambda *a, **k: model
+        with pytest.raises(tr.TranscriptionCancelled):
+            tr.get_transcript_segments(
+                str(run.get("video", "movie.mp4")),
+                log_fn=lambda *a: None,
+                should_cancel=lambda: cancelled["now"])
+        assert model.windows_decoded == 1
+
+    def test_decode_wrapper_is_restored_after_cancel(self):
+        class Model:
+            def decode(self):
+                return "decoded"
+
+        model = Model()
+        original = model.decode
+        with pytest.raises(tr.TranscriptionCancelled):
+            with tr._whisper_cancellation(model, lambda: (_ for _ in ()).throw(
+                    tr.TranscriptionCancelled("stop"))):
+                model.decode()
+        assert model.decode == original
