@@ -476,6 +476,8 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
                     with _whisper_cancellation(model, abort_if_cancelled):
                         with _whisper_progress(lambda f, _i=idx: tick(f, _i)):
                             result = model.transcribe(chunk, **transcribe_params)
+            except TranscriptionCancelled:
+                raise
             except (RuntimeError, NotImplementedError) as e:
                 if device != "mps":
                     raise
