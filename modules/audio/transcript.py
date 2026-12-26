@@ -63,7 +63,13 @@ def _whisper_cancellation(model, abort_if_cancelled):
     cannot depend on progress callbacks. Wrapping decode also covers silent
     windows and the CPU recovery calls that use the same model.
     """
-    original = model.decode
+    original = getattr(model, "decode", None)
+    if not callable(original):
+        # Lightweight adapters and test doubles may implement transcribe()
+        # directly rather than Whisper's decode loop. They remain compatible;
+        # real openai-whisper models expose decode and get per-window checks.
+        yield
+        return
 
     def cancellable_decode(*args, **kwargs):
         abort_if_cancelled()
