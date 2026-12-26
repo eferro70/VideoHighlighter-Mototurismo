@@ -22,6 +22,8 @@ def make_video_stream(**overrides):
         "limitations": (),
     }
     values.update(overrides)
+    if "coverage_intervals" in overrides and "coverage" not in overrides:
+        values.pop("coverage")
     return TemporalStreamScope(**values)
 
 
@@ -38,6 +40,8 @@ def make_audio_stream(**overrides):
         "limitations": (),
     }
     values.update(overrides)
+    if "coverage_intervals" in overrides and "coverage" not in overrides:
+        values.pop("coverage")
     return TemporalStreamScope(**values)
 
 
@@ -298,3 +302,323 @@ def test_full_scope_accepts_complete_audio_and_video_coverage():
 
     assert scope.scope_kind == "full"
     assert scope.processed_duration_seconds == 3600.0
+
+
+def test_new_scope_defaults_to_schema_v2():
+    scope = make_partial_scope(schema_version=2)
+    assert scope.schema_version == 2
+
+
+def test_stream_scope_accepts_legacy_single_coverage_argument():
+    stream = make_video_stream(coverage=TemporalInterval(-2.0, 5.0))
+    assert stream.coverage_intervals == (TemporalInterval(-2.0, 5.0),)
+    assert stream.coverage == TemporalInterval(-2.0, 5.0)
+
+
+def test_stream_scope_accepts_multiple_coverage_intervals():
+    stream = make_video_stream(
+        coverage_intervals=(
+            TemporalInterval(5.0, 8.0),
+            TemporalInterval(0.0, 2.0),
+        )
+    )
+    assert stream.coverage_intervals == (
+        TemporalInterval(0.0, 2.0),
+        TemporalInterval(5.0, 8.0),
+    )
+
+
+def test_stream_scope_zero_and_single_coverage_property():
+    assert make_video_stream(coverage_intervals=()).coverage is None
+    assert make_video_stream(
+        coverage_intervals=(TemporalInterval(-1.0, 2.0),)
+    ).coverage == TemporalInterval(-1.0, 2.0)
+
+
+def test_stream_scope_coverage_is_ambiguous_for_multiple_intervals():
+    stream = make_video_stream(
+        coverage_intervals=(
+            TemporalInterval(0.0, 1.0),
+            TemporalInterval(2.0, 3.0),
+        )
+    )
+    with pytest.raises(ValueError, match="ambiguous"):
+        _ = stream.coverage
+
+
+def test_stream_scope_rejects_both_coverage_arguments():
+    with pytest.raises(ValueError, match="not both"):
+        make_video_stream(
+            coverage=TemporalInterval(0.0, 1.0),
+            coverage_intervals=(TemporalInterval(2.0, 3.0),),
+        )
+
+
+def test_unmeasured_stream_cannot_claim_coverage():
+    with pytest.raises(ValueError, match="cannot claim coverage"):
+        make_video_stream(
+            measured=False,
+            coverage=TemporalInterval(-1.0, 2.0),
+            boundary_resolution_seconds=None,
+            first_pts_seconds=None,
+            last_pts_seconds=None,
+        )
+
+
+def test_interval_preserves_negative_timestamps_without_rounding():
+    interval = TemporalInterval(-0.0250000001, 1.0000000001)
+    assert interval.start_seconds == -0.0250000001
+    assert interval.end_seconds == 1.0000000001
+
+
+def test_schema_v1_round_trip_keeps_legacy_coverage_shape():
+    scope = make_partial_scope(schema_version=1)
+    document = scope.to_dict()
+    assert "coverage" in document["streams"]["video"]
+    assert "coverage_intervals" not in document["streams"]["video"]
+
+    restored = TemporalScope.from_dict(document)
+    assert restored.schema_version == 1
+    assert restored.to_dict() == document
+
+
+@pytest.mark.parametrize("schema_version", [1, 2])
+def test_temporal_scope_positional_constructor_and_round_trip(schema_version):
+    source = make_partial_scope(schema_version=1)
+    scope = TemporalScope(
+        schema_version,
+        source.scope_kind,
+        source.timebase,
+        source.clock_origin,
+        source.source_duration_seconds,
+        source.requested,
+        source.processed_duration_seconds,
+        source.streams,
+    )
+
+    assert scope.schema_version == schema_version
+    restored = TemporalScope.from_dict(scope.to_dict())
+    assert restored == scope
+    assert restored.to_dict() == scope.to_dict()
+
+
+def test_named_temporal_scope_constructor_defaults_to_schema_v2():
+    source = make_partial_scope(schema_version=1)
+    scope = TemporalScope(
+        scope_kind=source.scope_kind,
+        timebase=source.timebase,
+        clock_origin=source.clock_origin,
+        source_duration_seconds=source.source_duration_seconds,
+        requested=source.requested,
+        processed_duration_seconds=source.processed_duration_seconds,
+        streams=source.streams,
+    )
+
+    assert scope.schema_version == 2
+    assert TemporalScope.from_dict(scope.to_dict()) == scope
+
+
+def test_schema_v1_accepts_stream_with_zero_or_one_interval():
+    empty_stream = make_video_stream(coverage_intervals=())
+    assert empty_stream.coverage is None
+
+    scope = make_partial_scope(schema_version=1)
+    assert scope.schema_version == 1
+    assert len(scope.streams["video"].coverage_intervals) == 1
+    assert TemporalScope.from_dict(scope.to_dict()).schema_version == 1
+
+
+def test_schema_v1_rejects_multiple_intervals_during_construction():
+    with pytest.raises(ValueError, match="schema_version 1 supports at most one"):
+        make_partial_scope(
+            schema_version=1,
+            requested=TemporalInterval(0.0, 10.0),
+            source_duration_seconds=10.0,
+            processed_duration_seconds=10.0,
+            streams={
+                "video": make_video_stream(
+                    coverage_intervals=(
+                        TemporalInterval(0.0, 5.0),
+                        TemporalInterval(5.0, 10.0),
+                    )
+                )
+            },
+        )
+
+
+def test_schema_v2_round_trip_uses_coverage_intervals():
+    scope = make_partial_scope(
+        schema_version=2,
+        streams={
+            "video": make_video_stream(
+                coverage_intervals=(
+                    TemporalInterval(120.0, 300.0),
+                    TemporalInterval(400.0, 590.0),
+                )
+            ),
+            "audio": make_audio_stream(),
+        },
+        processed_duration_seconds=370.0,
+    )
+    document = scope.to_dict()
+    assert document["streams"]["video"]["coverage_intervals"] == [
+        {"start_seconds": 120.0, "end_seconds": 300.0},
+        {"start_seconds": 400.0, "end_seconds": 590.0},
+    ]
+    assert "coverage" not in document["streams"]["video"]
+    assert TemporalScope.from_dict(document).to_dict() == document
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda doc: doc["streams"]["video"].update(extra="value"),
+        lambda doc: doc["streams"]["video"]["coverage_intervals"][0].update(
+            extra="value"
+        ),
+    ],
+)
+def test_schema_v2_rejects_unknown_stream_and_interval_fields(mutate):
+    document = make_partial_scope(schema_version=2).to_dict()
+    mutate(document)
+    with pytest.raises(ValueError, match="fields mismatch"):
+        TemporalScope.from_dict(document)
+
+
+def test_schema_v2_rejects_both_coverage_encodings():
+    document = make_partial_scope(schema_version=2).to_dict()
+    document["streams"]["video"]["coverage"] = {
+        "start_seconds": 120.0,
+        "end_seconds": 600.0,
+    }
+    with pytest.raises(ValueError, match="fields mismatch"):
+        TemporalScope.from_dict(document)
+
+
+def test_common_coverage_intersects_every_coverage_interval():
+    scope = TemporalScope(
+        scope_kind="partial",
+        timebase="source_presentation_seconds",
+        clock_origin="first_valid_video_pts",
+        source_duration_seconds=10.0,
+        requested=TemporalInterval(0.0, 10.0),
+        processed_duration_seconds=5.0,
+        streams={
+            "video": make_video_stream(
+                coverage_intervals=(
+                    TemporalInterval(0.0, 3.0),
+                    TemporalInterval(5.0, 10.0),
+                )
+            ),
+            "audio": make_audio_stream(
+                coverage_intervals=(
+                    TemporalInterval(1.0, 6.0),
+                    TemporalInterval(8.0, 10.0),
+                )
+            ),
+        },
+    )
+    assert scope.processed_duration_seconds == 5.0
+
+
+def test_coverage_gaps_are_not_filled_or_rounded_away():
+    gap = 0.0000000001
+    video = make_video_stream(
+        coverage_intervals=(
+            TemporalInterval(0.0, 5.0),
+            TemporalInterval(5.0 + gap, 10.0),
+        )
+    )
+    assert video.coverage_intervals[0].end_seconds < video.coverage_intervals[1].start_seconds
+
+    scope = TemporalScope(
+        scope_kind="partial",
+        timebase="source_presentation_seconds",
+        clock_origin="first_valid_video_pts",
+        source_duration_seconds=10.0,
+        requested=TemporalInterval(0.0, 10.0),
+        processed_duration_seconds=10.0 - gap,
+        streams={"video": video},
+    )
+    assert scope.scope_kind == "partial"
+    assert scope.processed_duration_seconds < 10.0
+
+
+def test_adjacent_intervals_remain_distinct_but_cover_contiguously():
+    stream = make_video_stream(
+        coverage_intervals=(
+            TemporalInterval(0.0, 5.0),
+            TemporalInterval(5.0, 10.0),
+        )
+    )
+    assert len(stream.coverage_intervals) == 2
+    scope = TemporalScope(
+        scope_kind="full",
+        timebase="source_presentation_seconds",
+        clock_origin="first_valid_video_pts",
+        source_duration_seconds=10.0,
+        requested=TemporalInterval(0.0, 10.0),
+        processed_duration_seconds=10.0,
+        streams={"video": stream},
+    )
+    assert scope.scope_kind == "full"
+
+
+def test_overlapping_coverage_intervals_merge():
+    stream = make_video_stream(
+        coverage_intervals=(
+            TemporalInterval(0.0, 6.0),
+            TemporalInterval(4.0, 10.0),
+        )
+    )
+    assert stream.coverage_intervals == (TemporalInterval(0.0, 10.0),)
+
+
+def test_full_scope_requires_exact_complete_continuous_coverage():
+    with pytest.raises(ValueError, match="full coverage"):
+        TemporalScope(
+            scope_kind="full",
+            timebase="source_presentation_seconds",
+            clock_origin="first_valid_video_pts",
+            source_duration_seconds=10.0,
+            requested=TemporalInterval(0.0, 10.0),
+            processed_duration_seconds=9.0,
+            streams={
+                "video": make_video_stream(
+                    coverage_intervals=(
+                        TemporalInterval(0.0, 4.0),
+                        TemporalInterval(5.0, 10.0),
+                    )
+                )
+            },
+        )
+
+
+def test_known_scope_rejects_empty_coverage_instead_of_claiming_unknown():
+    with pytest.raises(ValueError, match="coverage for every selected stream"):
+        TemporalScope(
+            scope_kind="partial",
+            timebase="source_presentation_seconds",
+            clock_origin="first_valid_video_pts",
+            source_duration_seconds=10.0,
+            requested=TemporalInterval(0.0, 10.0),
+            processed_duration_seconds=0.0,
+            streams={"video": make_video_stream(coverage_intervals=())},
+        )
+
+
+def test_known_scope_rejects_coverage_without_positive_requested_intersection():
+    with pytest.raises(ValueError, match="positive common stream coverage"):
+        TemporalScope(
+            scope_kind="partial",
+            timebase="source_presentation_seconds",
+            clock_origin="first_valid_video_pts",
+            source_duration_seconds=10.0,
+            requested=TemporalInterval(0.0, 5.0),
+            processed_duration_seconds=0.0,
+            streams={
+                "video": make_video_stream(
+                    coverage_intervals=(TemporalInterval(5.0, 10.0),)
+                )
+            },
+        )
