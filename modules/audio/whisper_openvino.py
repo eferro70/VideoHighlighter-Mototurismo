@@ -171,12 +171,28 @@ CUT_FRAME_SECONDS = 0.2
 
 def quiet_cuts(audio, piece: float = PIECE_SECONDS, search: float = CUT_SEARCH_SECONDS,
                frame: float = CUT_FRAME_SECONDS) -> List[int]:
-    """Sample positions that split ``audio`` into pieces of at most ``piece``
-    seconds, each ending at the quietest ``frame`` of its last ``search``
-    seconds. Starts at 0 and ends at ``len(audio)``."""
+    """Sample positions that split audio into pieces of at most piece seconds.
+
+    Each piece ends at the quietest frame in its final search seconds.
+    """
+    import math
     import numpy as np
 
+    for name, value in (("piece", piece), ("search", search), ("frame", frame)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"{name} must be a finite positive number")
+        if value <= 0:
+            raise ValueError(f"{name} must be greater than zero")
+    if search > piece:
+        raise ValueError("search must not exceed piece")
+    if frame > search:
+        raise ValueError("frame must not exceed search")
+    if piece * SAMPLE_RATE < 1 or frame * SAMPLE_RATE < 1:
+        raise ValueError("piece and frame must each span at least one sample")
+
     audio = np.asarray(audio, dtype=np.float32)
+    if audio.ndim != 1:
+        raise ValueError("audio must be a one-dimensional mono signal")
     n = len(audio)
     span = int(piece * SAMPLE_RATE)
     width = max(1, int(frame * SAMPLE_RATE))
