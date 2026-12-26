@@ -171,7 +171,16 @@ def _probe_with_pyav(path: str) -> dict:
             entry = {"index": s.index, "codec_type": s.type,
                      "codec_name": getattr(cc, "name", None),
                      "tags": dict(s.metadata)}
+            if s.start_time is not None:
+                entry["start_pts"] = int(s.start_time)
+            if s.time_base is not None:
+                entry["time_base"] = _rate(s.time_base)
+                if s.start_time is not None:
+                    entry["start_time"] = (
+                        f"{float(s.start_time * s.time_base):.6f}"
+                    )
             if s.duration is not None and s.time_base:
+                entry["duration_ts"] = int(s.duration)
                 entry["duration"] = f"{float(s.duration * s.time_base):.6f}"
             if getattr(cc, "bit_rate", None):
                 entry["bit_rate"] = str(cc.bit_rate)
@@ -193,6 +202,8 @@ def _probe_with_pyav(path: str) -> dict:
         fmt = {"filename": path, "format_name": container.format.name,
                "nb_streams": len(streams), "size": str(os.path.getsize(path)),
                "tags": dict(container.metadata)}
+        if container.start_time is not None:
+            fmt["start_time"] = f"{container.start_time / av.time_base:.6f}"
         if container.duration is not None:
             fmt["duration"] = f"{container.duration / av.time_base:.6f}"
         if container.bit_rate:
