@@ -256,6 +256,22 @@ def test_short_audio_is_one_piece():
     audio = np.zeros(16000 * 20, np.float32)
     assert wov.quiet_cuts(audio) == [0, len(audio)]
 
+@pytest.mark.parametrize("kwargs", [
+    {"piece": 0}, {"piece": -1}, {"piece": float("nan")},
+    {"search": 0}, {"search": 29, "piece": 28},
+    {"frame": 7, "search": 6}, {"frame": 0},
+    {"piece": True}, {"frame": float("inf")},
+])
+def test_quiet_cuts_rejects_invalid_parameters(kwargs):
+    with pytest.raises(ValueError):
+        wov.quiet_cuts(np.zeros(16000, np.float32), **kwargs)
+
+
+def test_quiet_cuts_rejects_multichannel_audio():
+    with pytest.raises(ValueError, match="one-dimensional"):
+        wov.quiet_cuts(np.zeros((16000, 2), np.float32))
+
+
 
 class _PiecePipe:
     """Records each piece's length; answers one line per piece, running to
@@ -397,10 +413,19 @@ def test_the_intel_route_needs_no_openai_whisper(run):
     assert any("Intel GPU" in ln for ln in lines)
 
 
-def test_chunk_offsets_are_kept(run):
-    segs, _ = run["go"](_Pipe(), chunk_length=600)
-    assert segs[0]["start"] == 0.0
-    assert any(s["start"] == 600.0 for s in segs)
+def test_chunk_offsets_use_measured_audio_durations(run, monkeypatch):
+    durations = [7.25, 2.5]
+    calls = {"index": 0}
+
+    def load_audio(_path):
+        duration = durations[calls["index"]]
+        calls["index"] += 1
+        return np.zeros(int(duration * 16000), np.float32)
+
+    monkeypatch.setattr(tr.whisper, "load_audio", load_audio, raising=False)
+    segs, _ = run["go"](_Pipe())
+    starts = sorted(s["start"] for s in segs)
+    assert starts == pytest.approx([0.0, 7.25])
 
 
 def test_without_the_route_it_is_the_processor(run):
