@@ -4,7 +4,7 @@ import json
 import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from threading import Barrier
 from pathlib import Path
 
@@ -19,8 +19,17 @@ from modules.mototurismo.library.repositories.analysis_snapshots import (
 )
 from modules.mototurismo.library.migrations import v0001_initial
 from modules.mototurismo.library.migrations import MIGRATIONS
+from modules.mototurismo.library.migrations import v0005_temporal_scope_v2
+from modules.mototurismo.library.repositories.analysis_snapshots import (
+    _snapshot_record_checksum,
+)
 from modules.mototurismo.library.repositories.trips import TripRepository
 from modules.mototurismo.library.repositories.video_assets import VideoAssetRepository
+from modules.mototurismo.library.temporal_scope import (
+    TemporalInterval,
+    TemporalScope,
+    TemporalStreamScope,
+)
 
 
 @pytest.fixture
@@ -104,7 +113,7 @@ def test_migrations_are_idempotent_and_recorded(connection):
     assert connection.execute("PRAGMA recursive_triggers").fetchone()[0] == 1
 
 
-def test_v2_and_v3_migrate_a_database_with_v1_already_applied():
+def test_pending_migrations_migrate_a_database_with_v1_already_applied():
     connection = sqlite3.connect(":memory:", isolation_level=None)
     connection.row_factory = sqlite3.Row
     try:
@@ -128,6 +137,54 @@ def test_v2_and_v3_migrate_a_database_with_v1_already_applied():
             """,
             (v0001_initial.NAME, v0001_initial.checksum()),
         )
+        connection.execute(
+            """
+            INSERT INTO video_assets(
+                id, original_path, display_name, created_at, updated_at
+            ) VALUES ('legacy-video', 'legacy.mp4', 'Legacy', 'now', 'now')
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO analysis_snapshots(
+                id, video_id, schema_version, pipeline_version, created_at,
+                analysis_key, parameters_json, model_versions_json,
+                coverage_json, status, validation_state
+            ) VALUES (
+                'legacy-snapshot', 'legacy-video', 'schema', 'pipeline', 'now',
+                'legacy-key', '{}', '{}', '{}', 'building', 'pending'
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO analysis_snapshots(
+                id, video_id, schema_version, pipeline_version, created_at,
+                analysis_key, parameters_json, model_versions_json,
+                coverage_json, status, validation_state
+            ) VALUES (
+                'legacy-completed', 'legacy-video', 'schema', 'pipeline', 'now',
+                'legacy-completed', '{}', '{}', '{}', 'building', 'pending'
+            )
+            """
+        )
+        connection.execute(
+            """
+            UPDATE analysis_snapshots
+            SET status = 'completed',
+                validation_state = 'validated',
+                payload_ref = ?,
+                content_checksum = ?,
+                completed_at = ?
+            WHERE id = ?
+            """,
+            (
+                "legacy-payload.json",
+                "a" * 64,
+                "legacy-completed-at",
+                "legacy-completed",
+            ),
+        )
 
         migrate(connection)
 
@@ -141,6 +198,19 @@ def test_v2_and_v3_migrate_a_database_with_v1_already_applied():
             (migration.VERSION, migration.NAME, migration.checksum())
             for migration in MIGRATIONS
         ]
+        legacy_snapshot = AnalysisSnapshotRepository(connection).get(
+            "legacy-snapshot"
+        )
+        assert legacy_snapshot is not None
+        assert legacy_snapshot.scope_kind == "unknown"
+        assert legacy_snapshot.temporal_scope is None
+        legacy_completed = AnalysisSnapshotRepository(connection).get(
+            "legacy-completed"
+        )
+        assert legacy_completed is not None
+        assert legacy_completed.status == "completed"
+        assert legacy_completed.scope_kind == "unknown"
+        assert legacy_completed.temporal_scope is None
     finally:
         connection.close()
 
@@ -158,12 +228,65 @@ def test_migration_history_gap_is_rejected(connection):
     connection.execute(
         """
         INSERT INTO schema_migrations(version, name, checksum, applied_at)
-        VALUES (4, 'unknown', 'checksum', 'now')
+        VALUES (6, 'unknown', 'checksum', 'now')
         """
     )
 
     with pytest.raises(MigrationError, match="not contiguous"):
         migrate(connection)
+
+
+@pytest.mark.parametrize(
+    "scope_json",
+    [
+        "[]",
+        "{}",
+        '{"scope_kind":"partial"}',
+        '{"schema_version":2,"scope_kind":"partial"}',
+        '{"schema_version":1}',
+        '{"schema_version":1,"scope_kind":"full"}',
+    ],
+)
+@pytest.mark.parametrize("operation", ["insert", "update"])
+def test_temporal_scope_migration_guards_reject_incomplete_or_inconsistent_json(
+    connection, operation, scope_json
+):
+    video = VideoAssetRepository(connection).create("scope-guard.mp4")
+
+    if operation == "update":
+        connection.execute(
+            """
+            INSERT INTO analysis_snapshots(
+                id, video_id, schema_version, pipeline_version, created_at,
+                analysis_key, parameters_json, model_versions_json, coverage_json
+            ) VALUES (
+                'scope-guard', ?, 'schema', 'pipeline', 'now',
+                'scope-guard', '{}', '{}', '{}'
+            )
+            """,
+            (video.id,),
+        )
+        statement = """
+            UPDATE analysis_snapshots
+            SET scope_kind = 'partial', temporal_scope_json = ?
+            WHERE id = 'scope-guard'
+        """
+        parameters = (scope_json,)
+    else:
+        statement = """
+            INSERT INTO analysis_snapshots(
+                id, video_id, schema_version, pipeline_version, created_at,
+                analysis_key, parameters_json, model_versions_json, coverage_json,
+                scope_kind, temporal_scope_json
+            ) VALUES (
+                'scope-guard', ?, 'schema', 'pipeline', 'now',
+                'scope-guard', '{}', '{}', '{}', 'partial', ?
+            )
+        """
+        parameters = (video.id, scope_json)
+
+    with pytest.raises(sqlite3.IntegrityError, match="invalid temporal scope metadata"):
+        connection.execute(statement, parameters)
 
 
 def test_failed_migration_rolls_back_schema_changes(monkeypatch):
@@ -229,7 +352,385 @@ def test_concurrent_connections_initialize_the_same_database(tmp_path):
         (1, "initial_library"),
         (2, "snapshot_integrity"),
         (3, "fingerprint_whitespace"),
+        (4, "temporal_scope"),
+        (5, "temporal_scope_v2"),
     ]
+
+
+def _partial_temporal_scope() -> TemporalScope:
+    return TemporalScope(
+        schema_version=1,
+        scope_kind="partial",
+        timebase="source_presentation_seconds",
+        clock_origin="first_valid_video_pts",
+        source_duration_seconds=3600.0,
+        requested=TemporalInterval(120.0, 600.0),
+        processed_duration_seconds=470.0,
+        streams={
+            "video": TemporalStreamScope(
+                coverage=TemporalInterval(120.0, 590.0),
+                method="verified_reencode",
+                measured=True,
+                frame_rate_mode="cfr",
+                boundary_resolution_seconds=1 / 30,
+                first_pts_seconds=120.0,
+                last_pts_seconds=589.966667,
+                sample_rate_hz=None,
+            ),
+            "audio": TemporalStreamScope(
+                coverage=TemporalInterval(120.0, 600.0),
+                method="verified_audio_trim",
+                measured=True,
+                frame_rate_mode=None,
+                boundary_resolution_seconds=1 / 48000,
+                first_pts_seconds=120.0,
+                last_pts_seconds=599.999979,
+                sample_rate_hz=48000,
+            ),
+        },
+    )
+
+
+def test_snapshot_temporal_scope_round_trips_and_is_in_record_checksum(
+    connection, tmp_path
+):
+    asset = VideoAssetRepository(connection).create(
+        "source.mp4", content_fingerprint="source-fingerprint"
+    )
+    repository = AnalysisSnapshotRepository(connection)
+    snapshot = repository.create(
+        video_id=asset.id,
+        schema_version="mototurismo-analysis/1",
+        pipeline_version="test",
+        analysis_key="scoped",
+        payload_ref=_snapshot_payload(tmp_path / "scoped.json", "scoped", asset.id),
+        temporal_scope=_partial_temporal_scope(),
+        snapshot_id="scoped",
+    )
+
+    assert snapshot.scope_kind == "partial"
+    assert snapshot.temporal_scope == _partial_temporal_scope()
+    validation = repository.validate(snapshot.id)
+
+    changed_scope = _partial_temporal_scope().to_dict()
+    changed_scope["streams"]["video"]["method"] = "different_verified_method"
+    connection.execute(
+        """
+        UPDATE analysis_snapshots
+        SET temporal_scope_json = ?
+        WHERE id = ?
+        """,
+        (json.dumps(changed_scope), snapshot.id),
+    )
+    with pytest.raises(SnapshotError, match="metadata changed"):
+        repository.complete(validation)
+
+
+def test_snapshot_temporal_scope_rejects_inconsistent_entity_fields():
+    values = {
+        "id": "snapshot",
+        "video_id": "video",
+        "parent_snapshot_id": None,
+        "schema_version": "schema",
+        "pipeline_version": "pipeline",
+        "created_at": "now",
+        "completed_at": None,
+        "source_fingerprint": None,
+        "analysis_key": "key",
+        "parameters": {},
+        "model_versions": {},
+        "device": "CPU",
+        "coverage": {},
+        "payload_ref": None,
+        "content_checksum": None,
+        "status": "building",
+        "validation_state": "pending",
+        "validation_error": None,
+    }
+
+    with pytest.raises(ValueError, match="requires temporal_scope=None"):
+        AnalysisSnapshot(
+            **values,
+            scope_kind="unknown",
+            temporal_scope=_partial_temporal_scope(),
+        )
+    with pytest.raises(ValueError, match="must match"):
+        AnalysisSnapshot(
+            **values,
+            scope_kind="full",
+            temporal_scope=_partial_temporal_scope(),
+        )
+
+
+def _scope_v2_document() -> dict:
+    document = _partial_temporal_scope().to_dict()
+    document["schema_version"] = 2
+    for stream in document["streams"].values():
+        stream["coverage_intervals"] = [stream.pop("coverage")]
+    return document
+
+
+def test_v5_guards_accept_valid_v1_and_v2_payloads(connection):
+    video = VideoAssetRepository(connection).create("scope-v1-v2.mp4")
+    documents = (
+        (1, _partial_temporal_scope().to_dict()),
+        (2, _scope_v2_document()),
+    )
+    for version, document in documents:
+        connection.execute(
+            """
+            INSERT INTO analysis_snapshots(
+                id, video_id, schema_version, pipeline_version, created_at,
+                analysis_key, parameters_json, model_versions_json, coverage_json,
+                scope_kind, temporal_scope_json
+            ) VALUES (?, ?, 'schema', 'pipeline', 'now', ?, '{}', '{}', '{}',
+                      'partial', ?)
+            """,
+            (
+                f"valid-scope-v{version}",
+                video.id,
+                f"valid-scope-v{version}",
+                json.dumps(document, separators=(",", ":")),
+            ),
+        )
+
+    for version, document in documents:
+        raw = connection.execute(
+            "SELECT temporal_scope_json FROM analysis_snapshots WHERE id = ?",
+            (f"valid-scope-v{version}",),
+        ).fetchone()[0]
+        assert json.loads(raw) == document
+        connection.execute(
+            "UPDATE analysis_snapshots SET temporal_scope_json = ? WHERE id = ?",
+            (raw, f"valid-scope-v{version}"),
+        )
+        assert AnalysisSnapshotRepository(connection).get(
+            f"valid-scope-v{version}"
+        ).temporal_scope.schema_version == version
+
+
+def test_unknown_scope_persists_as_null_json(connection, tmp_path):
+    video = VideoAssetRepository(connection).create("unknown-scope.mp4")
+    snapshot = _create_snapshot(
+        AnalysisSnapshotRepository(connection),
+        tmp_path,
+        video.id,
+        "unknown-scope",
+    )
+    assert snapshot.scope_kind == "unknown"
+    assert snapshot.temporal_scope is None
+    assert connection.execute(
+        "SELECT temporal_scope_json FROM analysis_snapshots WHERE id = ?",
+        (snapshot.id,),
+    ).fetchone()[0] is None
+
+
+@pytest.mark.parametrize("scope_json", ["{", "[]", '{"schema_version":2}'])
+def test_v5_guards_reject_malformed_or_structurally_incomplete_payloads(
+    connection, scope_json
+):
+    video = VideoAssetRepository(connection).create("invalid-scope.mp4")
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute(
+            """
+            INSERT INTO analysis_snapshots(
+                id, video_id, schema_version, pipeline_version, created_at,
+                analysis_key, parameters_json, model_versions_json, coverage_json,
+                scope_kind, temporal_scope_json
+            ) VALUES ('invalid-scope', ?, 'schema', 'pipeline', 'now',
+                      'invalid-scope', '{}', '{}', '{}', 'partial', ?)
+            """,
+            (video.id, scope_json),
+        )
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("measured", "true"),
+        ("limitations", {}),
+    ],
+)
+def test_v5_guards_reject_invalid_required_stream_field_types(
+    connection, field, value
+):
+    video = VideoAssetRepository(connection).create("invalid-scope-field.mp4")
+    document = _scope_v2_document()
+    document["streams"]["video"][field] = value
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute(
+            """
+            INSERT INTO analysis_snapshots(
+                id, video_id, schema_version, pipeline_version, created_at,
+                analysis_key, parameters_json, model_versions_json, coverage_json,
+                scope_kind, temporal_scope_json
+            ) VALUES ('invalid-scope-field', ?, 'schema', 'pipeline', 'now',
+                      'invalid-scope-field', '{}', '{}', '{}', 'partial', ?)
+            """,
+            (video.id, json.dumps(document)),
+        )
+
+
+@pytest.mark.parametrize("operation", ["insert", "update"])
+def test_v5_guards_reject_unmeasured_v2_stream_with_coverage(
+    connection, operation
+):
+    video = VideoAssetRepository(connection).create("unmeasured-v2-scope.mp4")
+    document = _scope_v2_document()
+    document["streams"]["video"]["measured"] = False
+    encoded = json.dumps(document)
+
+    if operation == "update":
+        connection.execute(
+            """
+            INSERT INTO analysis_snapshots(
+                id, video_id, schema_version, pipeline_version, created_at,
+                analysis_key, parameters_json, model_versions_json, coverage_json,
+                scope_kind, temporal_scope_json
+            ) VALUES (
+                'unmeasured-v2-scope', ?, 'schema', 'pipeline', 'now',
+                'unmeasured-v2-scope', '{}', '{}', '{}', 'partial', ?
+            )
+            """,
+            (video.id, json.dumps(_scope_v2_document())),
+        )
+        statement = """
+            UPDATE analysis_snapshots
+            SET temporal_scope_json = ?
+            WHERE id = 'unmeasured-v2-scope'
+        """
+        parameters = (encoded,)
+    else:
+        statement = """
+            INSERT INTO analysis_snapshots(
+                id, video_id, schema_version, pipeline_version, created_at,
+                analysis_key, parameters_json, model_versions_json, coverage_json,
+                scope_kind, temporal_scope_json
+            ) VALUES (
+                'unmeasured-v2-scope', ?, 'schema', 'pipeline', 'now',
+                'unmeasured-v2-scope', '{}', '{}', '{}', 'partial', ?
+            )
+        """
+        parameters = (video.id, encoded)
+
+    with pytest.raises(
+        sqlite3.IntegrityError, match="invalid temporal scope metadata"
+    ):
+        connection.execute(statement, parameters)
+
+
+def test_v5_migration_preserves_existing_v1_scope_payload_exactly():
+    connection = sqlite3.connect(":memory:", isolation_level=None)
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        for migration in MIGRATIONS[:4]:
+            migration.upgrade(connection)
+        connection.execute(
+            """
+            INSERT INTO video_assets(
+                id, original_path, display_name, created_at, updated_at
+            ) VALUES ('legacy-scope-video', 'legacy.mp4', 'Legacy', 'now', 'now')
+            """
+        )
+        payload = json.dumps(
+            _partial_temporal_scope().to_dict(),
+            separators=(",", ":"),
+        )
+        connection.execute(
+            """
+            INSERT INTO analysis_snapshots(
+                id, video_id, schema_version, pipeline_version, created_at,
+                analysis_key, parameters_json, model_versions_json, coverage_json,
+                scope_kind, temporal_scope_json
+            ) VALUES (
+                'legacy-scope', 'legacy-scope-video', 'schema', 'pipeline',
+                'now', 'legacy-scope', '{}', '{}', '{}', 'partial', ?
+            )
+            """,
+            (payload,),
+        )
+        before = connection.execute(
+            "SELECT temporal_scope_json FROM analysis_snapshots WHERE id = 'legacy-scope'"
+        ).fetchone()[0]
+
+        v0005_temporal_scope_v2.upgrade(connection)
+
+        after = connection.execute(
+            "SELECT temporal_scope_json FROM analysis_snapshots WHERE id = 'legacy-scope'"
+        ).fetchone()[0]
+        assert after == before == payload
+    finally:
+        connection.close()
+
+
+def test_snapshot_checksum_changes_for_each_v2_coverage_interval(
+    connection, tmp_path
+):
+    asset = VideoAssetRepository(connection).create("multi-coverage.mp4")
+    scope = TemporalScope(
+        scope_kind="partial",
+        timebase="source_presentation_seconds",
+        clock_origin="first_valid_video_pts",
+        source_duration_seconds=10.0,
+        requested=TemporalInterval(0.0, 10.0),
+        processed_duration_seconds=5.0,
+        streams={
+            "video": TemporalStreamScope(
+                coverage_intervals=(
+                    TemporalInterval(0.0, 3.0),
+                    TemporalInterval(5.0, 10.0),
+                ),
+                method="verified_reencode",
+                measured=True,
+                frame_rate_mode="cfr",
+                boundary_resolution_seconds=None,
+                first_pts_seconds=None,
+                last_pts_seconds=None,
+                sample_rate_hz=None,
+            ),
+            "audio": TemporalStreamScope(
+                coverage_intervals=(
+                    TemporalInterval(1.0, 6.0),
+                    TemporalInterval(8.0, 10.0),
+                ),
+                method="verified_audio_trim",
+                measured=True,
+                frame_rate_mode=None,
+                boundary_resolution_seconds=None,
+                first_pts_seconds=None,
+                last_pts_seconds=None,
+                sample_rate_hz=48000,
+            ),
+        },
+    )
+    repository = AnalysisSnapshotRepository(connection)
+    snapshot = repository.create(
+        video_id=asset.id,
+        schema_version="mototurismo-analysis/1",
+        pipeline_version="test",
+        analysis_key="multi-coverage",
+        payload_ref=_snapshot_payload(
+            tmp_path / "multi-coverage.json", "multi-coverage", asset.id
+        ),
+        temporal_scope=scope,
+        snapshot_id="multi-coverage",
+    )
+    baseline = _snapshot_record_checksum(snapshot)
+
+    for stream_name, interval_index, field, value, duration in (
+        ("video", 0, "start_seconds", 0.25, 5.0),
+        ("video", 1, "end_seconds", 9.5, 4.5),
+        ("audio", 0, "start_seconds", 1.25, 4.75),
+        ("audio", 1, "end_seconds", 9.5, 4.5),
+    ):
+        changed_document = scope.to_dict()
+        changed_document["streams"][stream_name]["coverage_intervals"][
+            interval_index
+        ][field] = value
+        changed_document["processed_duration_seconds"] = duration
+        changed_scope = TemporalScope.from_dict(changed_document)
+        changed_snapshot = replace(snapshot, temporal_scope=changed_scope)
+        assert _snapshot_record_checksum(changed_snapshot) != baseline
 
 
 def test_trip_and_video_asset_persist_without_touching_original(

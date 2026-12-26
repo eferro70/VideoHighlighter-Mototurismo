@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
+from modules.mototurismo.library.temporal_scope import TemporalScope
+
 
 class _FrozenMapping(Mapping):
     """Read-only mapping whose deepcopy is a regular, mutable dictionary."""
@@ -129,8 +131,20 @@ class AnalysisSnapshot:
     status: str
     validation_state: str
     validation_error: str | None
+    scope_kind: str = "unknown"
+    temporal_scope: TemporalScope | None = None
 
     def __post_init__(self) -> None:
+        if self.scope_kind not in {"full", "partial", "unknown"}:
+            raise ValueError("scope_kind must be full, partial, or unknown")
+        if self.scope_kind == "unknown":
+            if self.temporal_scope is not None:
+                raise ValueError("unknown scope_kind requires temporal_scope=None")
+        elif not isinstance(self.temporal_scope, TemporalScope):
+            raise TypeError("full and partial scope_kind require a TemporalScope")
+        elif self.temporal_scope.scope_kind != self.scope_kind:
+            raise ValueError("scope_kind must match temporal_scope.scope_kind")
+
         object.__setattr__(self, "parameters", _freeze(self.parameters))
         object.__setattr__(self, "model_versions", _freeze(self.model_versions))
         object.__setattr__(self, "coverage", _freeze(self.coverage))

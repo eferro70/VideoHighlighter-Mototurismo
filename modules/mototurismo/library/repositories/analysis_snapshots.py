@@ -19,6 +19,7 @@ from modules.mototurismo.library.entities import (
 )
 from modules.mototurismo.library.errors import SnapshotError
 from modules.mototurismo.library.repositories.video_assets import _video_asset
+from modules.mototurismo.library.temporal_scope import TemporalScope
 
 _BLOCK_SIZE = 1024 * 1024
 _COVERAGE_STATES = frozenset({"complete", "partial", "not_available"})
@@ -64,6 +65,12 @@ def _snapshot(row: sqlite3.Row | None) -> AnalysisSnapshot | None:
     values["parameters"] = json.loads(values.pop("parameters_json"))
     values["model_versions"] = json.loads(values.pop("model_versions_json"))
     values["coverage"] = json.loads(values.pop("coverage_json"))
+    temporal_scope_json = values.pop("temporal_scope_json")
+    values["temporal_scope"] = (
+        None
+        if temporal_scope_json is None
+        else TemporalScope.from_dict(json.loads(temporal_scope_json))
+    )
     return AnalysisSnapshot(**values)
 
 
@@ -108,6 +115,12 @@ def _snapshot_record_checksum(snapshot: AnalysisSnapshot) -> str:
         "model_versions": snapshot.model_versions,
         "device": snapshot.device,
         "coverage": snapshot.coverage,
+        "scope_kind": snapshot.scope_kind,
+        "temporal_scope": (
+            None
+            if snapshot.temporal_scope is None
+            else snapshot.temporal_scope.to_dict()
+        ),
         "payload_ref": snapshot.payload_ref,
         "status": snapshot.status,
         "validation_state": snapshot.validation_state,
@@ -216,6 +229,7 @@ class AnalysisSnapshotRepository:
         source_fingerprint: str | None = None,
         parent_snapshot_id: str | None = None,
         snapshot_id: str | None = None,
+        temporal_scope: TemporalScope | None = None,
     ) -> AnalysisSnapshot:
         for value, field in (
             (schema_version, "schema_version"),
@@ -244,9 +258,19 @@ class AnalysisSnapshotRepository:
             raise ValueError("parent_snapshot_id must be a string or None")
         if snapshot_id is not None and not isinstance(snapshot_id, str):
             raise ValueError("snapshot_id must be a string or None")
+        if temporal_scope is not None and not isinstance(temporal_scope, TemporalScope):
+            raise TypeError("temporal_scope must be a TemporalScope or None")
         now = utc_now()
         identifier = snapshot_id or str(uuid.uuid4())
         payload_path = _normalise_payload_ref(payload_ref)
+        scope_kind = (
+            "unknown" if temporal_scope is None else temporal_scope.scope_kind
+        )
+        temporal_scope_json = (
+            None
+            if temporal_scope is None
+            else _json_object(temporal_scope.to_dict(), "temporal_scope")
+        )
         with transaction(self.connection):
             self.connection.execute(
                 """
@@ -254,8 +278,9 @@ class AnalysisSnapshotRepository:
                     id, video_id, parent_snapshot_id, schema_version,
                     pipeline_version, created_at, source_fingerprint,
                     analysis_key, parameters_json, model_versions_json,
-                    device, coverage_json, payload_ref, status, validation_state
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CPU', ?, ?, 'building', 'pending')
+                    device, coverage_json, payload_ref, status, validation_state,
+                    scope_kind, temporal_scope_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CPU', ?, ?, 'building', 'pending', ?, ?)
                 """,
                 (
                     identifier,
@@ -275,6 +300,8 @@ class AnalysisSnapshotRepository:
                     ),
                     _json_object({} if coverage is None else coverage, "coverage"),
                     payload_path,
+                    scope_kind,
+                    temporal_scope_json,
                 ),
             )
         snapshot = self.get(identifier)
