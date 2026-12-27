@@ -1402,20 +1402,38 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                         object_annotated_path = os.path.join(temp_folder, f"{video_basename}_objects_annotated.mp4")
                         log(f"🎨 Object bounding boxes enabled, output: {object_annotated_path}")
 
-                    std_det, std_bb = run_object_detection_single(
-                        processed_video_path,
-                        yolo_model,
-                        highlight_objects,
-                        log_fn=log_fn,
-                        progress_fn=progress_fn,
-                        frame_skip=frame_skip_for_obj,
-                        cancel_flag=cancel_flag,
-                        draw_boxes=draw_object_boxes,
-                        annotated_output=object_annotated_path,
-                        device=yolo_device,
-                        confidence_threshold=float(gui_config.get("object_confidence", 0.3)),
-                        preview_fn=preview_fn,
-                    )
+                    from object_recognition import ObjectCoverageCallbackError
+
+                    def report_object_coverage(evidence):
+                        try:
+                            coverage_evidence_callback(video_path, evidence)
+                        except Exception as exc:
+                            raise CoverageEvidenceCallbackError(
+                                f"Could not deliver object coverage evidence: {exc}"
+                            ) from exc
+
+                    try:
+                        std_det, std_bb = run_object_detection_single(
+                            processed_video_path,
+                            yolo_model,
+                            highlight_objects,
+                            log_fn=log_fn,
+                            progress_fn=progress_fn,
+                            frame_skip=frame_skip_for_obj,
+                            cancel_flag=cancel_flag,
+                            draw_boxes=draw_object_boxes,
+                            annotated_output=object_annotated_path,
+                            device=yolo_device,
+                            confidence_threshold=float(gui_config.get("object_confidence", 0.3)),
+                            preview_fn=preview_fn,
+                            coverage_evidence_callback=(
+                                report_object_coverage
+                                if coverage_evidence_callback is not None else None
+                            ),
+                            time_offset_seconds=RANGE_START,
+                        )
+                    except ObjectCoverageCallbackError as exc:
+                        raise CoverageEvidenceCallbackError(str(exc)) from exc
                     for sec, names in std_det.items():
                         object_detections.setdefault(sec, [])
                         object_detections[sec] = sorted(set(object_detections[sec]) | set(names))

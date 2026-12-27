@@ -31,6 +31,48 @@ BBOX_THICKNESS = 2
 FONT_SCALE = 0.6
 FONT_THICKNESS = 2
 
+class ObjectCoverageCallbackError(Exception):
+    """A completed object inference interval could not be persisted."""
+
+
+def _report_object_frame_coverage(
+    callback, frame_idx, start_seconds, end_seconds, time_offset_seconds=0.0
+):
+    """Persist the measured display interval of one successfully inferred frame."""
+    if callback is None:
+        return False
+    import math
+
+    try:
+        start = float(start_seconds)
+        end = float(end_seconds)
+        offset = float(time_offset_seconds)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if (
+        not math.isfinite(start) or not math.isfinite(end)
+        or not math.isfinite(offset) or start < 0 or end <= start or offset < 0
+    ):
+        return False
+
+    from modules.media.coverage_evidence import CoverageEvidence
+    evidence = CoverageEvidence(
+        stream="video",
+        start_seconds=offset + start,
+        end_seconds=offset + end,
+        producer="objects",
+        evidence_type="inferred_frame",
+        evidence_id=f"frame-{int(frame_idx):09d}",
+    )
+    try:
+        callback(evidence)
+    except Exception as exc:
+        raise ObjectCoverageCallbackError(
+            f"Could not deliver object coverage evidence for frame {frame_idx}: {exc}"
+        ) from exc
+    return True
+
+
 # Default confidence threshold
 DEFAULT_CONFIDENCE_THRESHOLD = 0.3
 
@@ -280,7 +322,8 @@ def run_object_detection_single(video_path, model, highlight_objects, log_fn=pri
                                 csv_output="object_log.csv", draw_boxes=False,
                                 annotated_output=None, device="cpu",
                                 confidence_threshold=DEFAULT_CONFIDENCE_THRESHOLD,
-                                preview_fn=None):
+                                preview_fn=None, coverage_evidence_callback=None,
+                                time_offset_seconds=0.0):
     """
     Single-threaded object detection with progress tracking and cancellation support.
     Used by the pipeline for integrated processing with a pre-loaded model.
@@ -340,6 +383,8 @@ def run_object_detection_single(video_path, model, highlight_objects, log_fn=pri
     objects_found = 0
     _last_preview_t = 0.0  # wall-clock throttle for the live preview
     _preview_failed = False
+    pending_object_frame = None
+    object_coverage_evidence_count = 0
 
     try:
         while True:
@@ -350,6 +395,32 @@ def run_object_detection_single(video_path, model, highlight_objects, log_fn=pri
             ret, frame = cap.read()
             if not ret:
                 break
+
+            # Resolve the preceding inferred frame's display interval using
+            # the next decoded frame's measured presentation timestamp.
+            # No FPS-derived duration or inter-sample gap is promoted to coverage.
+            try:
+                current_timestamp_ms = float(cap.get(cv2.CAP_PROP_POS_MSEC))
+                current_timestamp = (
+                    current_timestamp_ms / 1000.0
+                    if np.isfinite(current_timestamp_ms) and current_timestamp_ms >= 0
+                    else None
+                )
+            except (TypeError, ValueError, OverflowError, cv2.error):
+                current_timestamp = None
+
+            if pending_object_frame is not None:
+                pending_idx, pending_timestamp = pending_object_frame
+                if current_timestamp is not None:
+                    if _report_object_frame_coverage(
+                        coverage_evidence_callback,
+                        pending_idx,
+                        pending_timestamp,
+                        current_timestamp,
+                        time_offset_seconds,
+                    ):
+                        object_coverage_evidence_count += 1
+                pending_object_frame = None
 
             if frame_idx % frame_skip == 0:
                 sec = int(frame_idx / fps_local)
@@ -368,6 +439,12 @@ def run_object_detection_single(video_path, model, highlight_objects, log_fn=pri
                             frame, model, highlight_objects, draw_boxes,
                             confidence_threshold=confidence_threshold, device=device
                         )
+
+                        # Inference completed successfully, even if no objects
+                        # matched the requested classes. The next decoded frame
+                        # will provide this frame's measured display end time.
+                        if current_timestamp is not None:
+                            pending_object_frame = (frame_idx, current_timestamp)
 
                         if objs:
                             sec_objects.setdefault(sec, []).extend(objs)
@@ -426,11 +503,15 @@ def run_object_detection_single(video_path, model, highlight_objects, log_fn=pri
                                         log_fn(f"⚠️ Live preview frame failed "
                                                f"(reported once per run): {e}")
 
+                    except ObjectCoverageCallbackError:
+                        raise
                     except Exception as e:
                         log_fn(f"⚠️ Error in object detection at frame {frame_idx}: {e}")
 
             frame_idx += 1
 
+    except ObjectCoverageCallbackError:
+        raise
     except Exception as e:
         log_fn(f"❌ Object detection error: {e}")
     finally:
@@ -445,6 +526,11 @@ def run_object_detection_single(video_path, model, highlight_objects, log_fn=pri
                 progress_fn(total_seconds, total_seconds, "Object Detection",
                             f"Complete - {objects_found} objects found")
             log_fn(f"✅ Object detection complete: {objects_found} total objects detected")
+            if coverage_evidence_callback is not None:
+                log_fn(
+                    f"📊 Object inference coverage: "
+                    f"{object_coverage_evidence_count} measured frame interval(s)"
+                )
 
         # Optional CSV output
         if csv_output:
