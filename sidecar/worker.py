@@ -288,6 +288,12 @@ def run_job(conn, job: dict, cancel_evt, pause_evt, preview_flag) -> None:
             from modules.mototurismo.analysis.coverage_recorder import CoverageEvidenceRecorder
 
             coverage_recorder = CoverageEvidenceRecorder()
+            from modules.mototurismo.analysis.worker_persistence import persist_worker_analysis
+
+            def persist_callback(**kwargs):
+                result = persist_worker_analysis(coverage_recorder, **kwargs)
+                log_fn(f"📚 Snapshot persisted: {result.snapshot_id}")
+
             try:
                 output = run_highlighter(
                     paths if len(paths) > 1 else paths[0],
@@ -297,6 +303,7 @@ def run_job(conn, job: dict, cancel_evt, pause_evt, preview_flag) -> None:
                     cancel_flag=cancel_evt,
                     preview_fn=preview_fn,
                     coverage_evidence_callback=coverage_recorder.callback,
+                    analysis_callback=persist_callback,
                 )
             finally:
                 coverage_recorder.close()
