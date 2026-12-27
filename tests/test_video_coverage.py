@@ -175,7 +175,9 @@ def test_pts_discontinuity_is_preserved_as_a_coverage_gap(monkeypatch):
 
     assert summary.frame_count == 6
     intervals = [(item.start_seconds, item.end_seconds) for item in evidence]
-    assert intervals == pytest.approx([(0.0, 0.3), (0.5, 0.8)])
+    assert len(intervals) == 2
+    assert intervals[0] == pytest.approx((0.0, 0.3))
+    assert intervals[1] == pytest.approx((0.5, 0.8))
 
 
 def test_last_frame_without_duration_is_not_extended_to_guessed_eof(monkeypatch):
