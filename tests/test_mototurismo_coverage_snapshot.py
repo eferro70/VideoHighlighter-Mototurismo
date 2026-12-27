@@ -144,3 +144,75 @@ def test_temporal_scope_v2_uses_consolidated_video_and_audio_intervals():
     assert scope.streams["audio"].coverage_intervals == (
         TemporalInterval(2, 10),
     )
+
+
+def _video_metadata():
+    return {
+        "video": {
+            "method": "measured_video_frames",
+            "measured": True,
+            "frame_rate_mode": "cfr",
+            "boundary_resolution_seconds": 1 / 30,
+            "first_pts_seconds": 0,
+            "last_pts_seconds": 10 - 1 / 30,
+        }
+    }
+
+
+def test_temporal_scope_does_not_union_different_video_producers():
+    collector = CoverageEvidenceCollector()
+    collector.add(_evidence("video", 0, 5, "motion"))
+    collector.add(_evidence("video", 5, 10, "objects"))
+    result = collector.build(TemporalInterval(0, 10))
+
+    # The union would look like full coverage, but neither producer did it.
+    assert build_temporal_scope(
+        result,
+        source_duration_seconds=10,
+        requested=TemporalInterval(0, 10),
+        stream_metadata=_video_metadata(),
+    ) is None
+
+
+def test_temporal_scope_can_select_one_video_producer_explicitly():
+    collector = CoverageEvidenceCollector()
+    collector.add(_evidence("video", 0, 5, "motion"))
+    collector.add(_evidence("video", 5, 10, "objects"))
+    result = collector.build(TemporalInterval(0, 10))
+
+    scope = build_temporal_scope(
+        result,
+        source_duration_seconds=10,
+        requested=TemporalInterval(0, 10),
+        stream_metadata=_video_metadata(),
+        source_selection={"video": ("motion", "completed_chunk")},
+    )
+
+    assert scope is not None
+    assert scope.scope_kind == "partial"
+    assert scope.streams["video"].coverage_intervals == (
+        TemporalInterval(0, 5),
+    )
+    assert scope.processed_duration_seconds == 5
+
+
+def test_temporal_scope_does_not_union_different_audio_producers():
+    collector = CoverageEvidenceCollector()
+    collector.add(_evidence("video", 0, 10, "video_decoder"))
+    collector.add(_evidence("audio", 0, 5, "transcript"))
+    collector.add(_evidence("audio", 5, 10, "audio_classifier"))
+    result = collector.build(TemporalInterval(0, 10))
+
+    metadata = _video_metadata()
+    metadata["audio"] = {
+        "method": "measured_audio_chunks",
+        "measured": True,
+        "sample_rate_hz": 48000,
+    }
+
+    assert build_temporal_scope(
+        result,
+        source_duration_seconds=10,
+        requested=TemporalInterval(0, 10),
+        stream_metadata=metadata,
+    ) is None
