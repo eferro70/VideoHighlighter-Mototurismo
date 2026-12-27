@@ -53,7 +53,7 @@ class EventObservation:
             self, "timestamp_seconds",
             _time(self.timestamp_seconds, "timestamp_seconds"),
         )
-        if self.state not in _OBSERVATION_STATES:
+        if not isinstance(self.state, str) or self.state not in _OBSERVATION_STATES:
             raise ValueError(
                 f"state must be one of {sorted(_OBSERVATION_STATES)}"
             )
@@ -61,7 +61,10 @@ class EventObservation:
             confidence = self.confidence
             if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
                 raise TypeError("confidence must be a number or None")
-            confidence = float(confidence)
+            try:
+                confidence = float(confidence)
+            except (OverflowError, ValueError) as exc:
+                raise ValueError("confidence must be finite and between 0 and 1") from exc
             if not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
                 raise ValueError("confidence must be finite and between 0 and 1")
             object.__setattr__(self, "confidence", confidence)
@@ -81,7 +84,7 @@ class EventGap:
         end = _time(self.end_seconds, "end_seconds")
         if end <= start:
             raise ValueError("gap end_seconds must be greater than start_seconds")
-        if self.kind not in _GAP_KINDS:
+        if not isinstance(self.kind, str) or self.kind not in _GAP_KINDS:
             raise ValueError(f"kind must be one of {sorted(_GAP_KINDS)}")
         if not isinstance(self.observations, tuple) or any(
             not isinstance(item, EventObservation) or item.state == "present"
@@ -178,6 +181,11 @@ def group_event_observations(
     candidates: list[EventCandidate] = []
     for (event_type, source), source_items in grouped.items():
         ordered = sorted(source_items, key=lambda item: item.timestamp_seconds)
+        timestamps = [item.timestamp_seconds for item in ordered]
+        if len(timestamps) != len(set(timestamps)):
+            raise ValueError(
+                "observations for the same event/source must have unique timestamps"
+            )
         current_detections: list[EventObservation] = []
         current_context: list[EventObservation] = []
         current_gaps: list[EventGap] = []
