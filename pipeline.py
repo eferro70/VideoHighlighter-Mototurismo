@@ -33,6 +33,11 @@ from modules.media import ffmpeg_tools
 # here and the worker follows.
 CACHE_HIT_LOG = "ℹ️ Using cached {kind} detections"
 
+
+class CoverageEvidenceCallbackError(Exception):
+    """A caller could not persist a completed processing evidence item."""
+
+
 # Keep warnings about CUDA quiet
 warnings.filterwarnings("ignore", message="torch.cuda")
 
@@ -319,7 +324,8 @@ def _ollama_preflight(gui_config):
 
 def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     log_fn=print, progress_fn=None, cancel_flag=None,
-                    preview_fn=None, timeline_fn=None, analysis_callback=None):
+                    preview_fn=None, timeline_fn=None, analysis_callback=None,
+                    coverage_evidence_callback=None):
     """
     Process single video or multiple videos for highlight generation.
     
@@ -333,6 +339,8 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         timeline_fn: Optional callback(video_path, analysis_data) used to open
             the timeline viewer. The GUI passes one that marshals to the Qt main
             thread; when omitted (CLI/sidecar) the viewer is opened inline.
+        coverage_evidence_callback: Optional callback(video_path, evidence)
+            invoked immediately for each completed transcript audio chunk.
         analysis_callback: Optional keyword callback receiving video_path,
             analysis_data, analysis_parameters and from_cache after analysis
             and backfills, before editorial segment selection. Callback errors
@@ -397,6 +405,7 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     preview_fn=preview_fn,
                     timeline_fn=timeline_fn,
                     analysis_callback=analysis_callback,
+                    coverage_evidence_callback=coverage_evidence_callback,
                 )
                 results.append((single_video_path, result))
                 
@@ -408,7 +417,7 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     log_fn(f"✅ Completed {idx}/{total_videos}: {done_name}")
                 else:
                     log_fn(f"⚠️ Failed {idx}/{total_videos}: {os.path.basename(single_video_path)}")
-            except AnalysisCallbackError:
+            except (AnalysisCallbackError, CoverageEvidenceCallbackError):
                 raise
             except Exception as e:
                 log_fn(f"❌ Error processing {single_video_path}: {e}")
@@ -825,6 +834,25 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                 log("🔹 Step 0.5: Processing transcript...")
                 try:
                     check_cancellation(cancel_flag, log, "transcript processing")
+                    def report_transcript_coverage(chunk):
+                        if coverage_evidence_callback is None:
+                            return
+                        from modules.media.coverage_evidence import CoverageEvidence
+                        evidence = CoverageEvidence(
+                            stream="audio",
+                            start_seconds=RANGE_START + chunk["start_seconds"],
+                            end_seconds=RANGE_START + chunk["end_seconds"],
+                            producer="transcript",
+                            evidence_type="completed_chunk",
+                            evidence_id=f"chunk-{chunk['chunk_index']:06d}",
+                        )
+                        try:
+                            coverage_evidence_callback(video_path, evidence)
+                        except Exception as exc:
+                            raise CoverageEvidenceCallbackError(
+                                f"Could not deliver transcript coverage evidence: {exc}"
+                            ) from exc
+
                     transcript_segments = get_transcript_segments(
                         processed_video_path,
                         model_name=TRANSCRIPT_MODEL,
@@ -838,6 +866,10 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                         # TranscriptionCancelled is a RuntimeError, so the
                         # handler below already treats it as "stop the run".
                         should_cancel=(lambda: bool(cancel_flag and cancel_flag.is_set())),
+                        on_chunk_completed=(
+                            report_transcript_coverage
+                            if coverage_evidence_callback is not None else None
+                        ),
                     )
                     
                     check_cancellation(cancel_flag, log, "transcript processing")
@@ -849,6 +881,10 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     with open(transcript_file, "w", encoding="utf-8") as f:
                         f.write(transcript_text)
                     log(f"✅ Transcript saved: {transcript_file}")
+                except CoverageEvidenceCallbackError:
+                    # Evidence delivery failures must not be downgraded to
+                    # ordinary transcript warnings; the caller owns persistence.
+                    raise
                 except RuntimeError as e:
                     # Cancellation arrives as a RuntimeError and stops the run.
                     # So did every Whisper and torch failure, unlogged — a video

@@ -1,4 +1,6 @@
 import os
+import csv
+import math
 import whisper
 import torch
 from tqdm import tqdm
@@ -241,7 +243,41 @@ def _remove_chunks(video_dir, base):
                 pass
 
 
-def split_audio(video_file, chunk_length=600, should_cancel=None):
+def _read_chunk_manifest(manifest_path, chunks):
+    """Return verified (start, end) offsets for FFmpeg's actual audio chunks.
+
+    The segment muxer's CSV is the timing authority; nominal chunk_length is
+    only a target and must never be used as proof of temporal coverage.
+    """
+    by_name = {}
+    with open(manifest_path, newline="", encoding="utf-8") as handle:
+        for row in csv.reader(handle):
+            if len(row) != 3:
+                raise RuntimeError(f"Invalid FFmpeg segment manifest row: {row!r}")
+            name, raw_start, raw_end = row
+            try:
+                start, end = float(raw_start), float(raw_end)
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError(f"Invalid FFmpeg segment timing: {row!r}") from exc
+            if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end):
+                raise RuntimeError(f"Invalid FFmpeg segment interval: {row!r}")
+            if name in by_name:
+                raise RuntimeError(f"Duplicate FFmpeg segment in manifest: {name}")
+            by_name[os.path.basename(name)] = (start, end)
+
+    intervals = []
+    for chunk in chunks:
+        name = os.path.basename(chunk)
+        if name not in by_name:
+            raise RuntimeError(f"Missing FFmpeg segment timing for {name}")
+        intervals.append(by_name[name])
+    if len(by_name) != len(chunks):
+        raise RuntimeError("FFmpeg segment manifest contains unexpected chunks")
+    return intervals
+
+
+def split_audio(video_file, chunk_length=600, should_cancel=None,
+                return_timing=False):
     """
     Split audio into chunks using ffmpeg (default: 600s = 10 min).
     Returns list of chunk file paths.
@@ -256,12 +292,14 @@ def split_audio(video_file, chunk_length=600, should_cancel=None):
     video_dir = os.path.dirname(os.path.abspath(video_file))
     temp_dir = tempfile.mkdtemp(prefix=".transcript_chunks_", dir=video_dir)
     out_pattern = os.path.join(temp_dir, "chunk_%03d.wav")
+    manifest_path = os.path.join(temp_dir, "segments.csv")
 
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error",
         "-i", video_file,
         "-f", "segment", "-segment_time", str(chunk_length),
         "-c:a", "pcm_s16le", "-ar", "16000",
+        "-segment_list", manifest_path, "-segment_list_type", "csv",
         out_pattern
     ]
 
@@ -291,6 +329,9 @@ def split_audio(video_file, chunk_length=600, should_cancel=None):
         )
         if not chunks:
             shutil.rmtree(temp_dir, ignore_errors=True)
+            return (chunks, []) if return_timing else chunks
+        if return_timing:
+            return chunks, _read_chunk_manifest(manifest_path, chunks)
         return chunks
     except BaseException:
         # FFmpeg can fail after writing one or more segments. They are
@@ -302,7 +343,7 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
                            chunk_length=600, cleanup=True, language="en",
                            enable_diarization=False, num_speakers=None,
                            min_speakers=None, max_speakers=None,
-                           should_cancel=None):
+                           should_cancel=None, on_chunk_completed=None):
     """
     Transcribe video safely by splitting into chunks.
     - Uses Whisper for transcription
@@ -312,6 +353,8 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
     - language: Source language code (e.g., "en", "pl", "fr", "auto" for auto-detect)
     - should_cancel: optional predicate, polled throughout. Raises
       TranscriptionCancelled promptly rather than at the end of the run.
+    - on_chunk_completed: optional callback receiving chunk_index,
+      start_seconds and end_seconds after a chunk is fully processed.
     """
     device = whisper_device()
     # An Intel GPU, through OpenVINO, when the run's accelerator choice points
@@ -376,8 +419,9 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
     if progress_fn:
         progress_fn(3, 100, "Transcription", "Splitting audio...")
 
-    chunks = split_audio(video_file, chunk_length=chunk_length,
-                         should_cancel=should_cancel)
+    chunks, chunk_intervals = split_audio(
+        video_file, chunk_length=chunk_length, should_cancel=should_cancel,
+        return_timing=True)
     log_fn(f"Created {len(chunks)} chunks")
 
     CHUNKS_FROM, CHUNKS_TO = 5, 90
@@ -520,7 +564,7 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
             # Offset for proper timestamps. Loops come out next, while
             # Whisper's own no-speech numbers are still on each segment
             # (modules/audio/transcript_cleanup.py).
-            offset = idx * chunk_length
+            offset = chunk_intervals[idx][0]
             for seg in clean_segments(segments):
                 text = seg["text"].strip()
 
@@ -530,6 +574,16 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
                         "end": float(seg["end"]) + offset,
                         "text": text
                     })
+
+            # A chunk proves audio processing even when it contains no speech.
+            # Emit only after decoding, recovery, alignment and cleanup succeed.
+            if on_chunk_completed is not None:
+                chunk_start, chunk_end = chunk_intervals[idx]
+                on_chunk_completed({
+                    "chunk_index": idx,
+                    "start_seconds": chunk_start,
+                    "end_seconds": chunk_end,
+                })
     finally:
         # Also on cancel: the chunks are a copy of the audio, and leaving
         # gigabytes of .wav next to the video is not what "cancel" should mean.
