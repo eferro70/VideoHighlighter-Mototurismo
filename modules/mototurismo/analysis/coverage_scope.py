@@ -37,20 +37,31 @@ def _select_sources(
     coverage_result: CoverageResult,
     source_selection: Mapping[str, tuple[str, str]] | None,
 ) -> dict[str, tuple[TemporalInterval, ...]] | None:
-    """Select one evidence producer/type per stream without unioning producers."""
+    """Select stream-level evidence; keep detector evidence task-specific."""
     available: dict[str, dict[tuple[str, str], tuple[TemporalInterval, ...]]] = {}
     for (stream, producer, evidence_type), intervals in (
         coverage_result.coverage_by_source.items()
     ):
         available.setdefault(stream, {})[(producer, evidence_type)] = intervals
 
+    # TemporalScope describes stream-level temporal availability, not the
+    # temporal footprint of individual semantic detectors. Only the sequential
+    # decoder establishes video-stream coverage; detector evidence remains in
+    # CoverageResult, independently grouped by producer and evidence type.
+    video_source = ("video_decoder", "decoded_chunk")
+    video_sources = available.get("video", {})
+    if video_source not in video_sources:
+        return None
+
     if source_selection is None:
-        selected = {}
-        for stream, sources in available.items():
-            if len(sources) != 1:
-                # Combining different analysis producers would overstate scope.
-                return None
-            selected[stream] = next(iter(sources.values()))
+        selected = {"video": video_sources[video_source]}
+        audio_sources = available.get("audio", {})
+        if len(audio_sources) > 1:
+            # Audio producers are task-specific too; don't merge transcripts,
+            # classifiers, or other distinct analyses into one audio stream.
+            return None
+        if audio_sources:
+            selected["audio"] = next(iter(audio_sources.values()))
         return selected
 
     if not isinstance(source_selection, Mapping):
@@ -69,6 +80,12 @@ def _select_sources(
         ):
             raise ValueError(
                 "source_selection values must be (producer, evidence_type) tuples"
+            )
+        if stream == "video" and source != video_source:
+            raise ValueError(
+                "TemporalScope video coverage must use "
+                "('video_decoder', 'decoded_chunk'); detector evidence is "
+                "task-specific and remains in CoverageResult"
             )
         stream_sources = available.get(stream)
         if stream_sources is None or source not in stream_sources:
@@ -89,9 +106,12 @@ def build_temporal_scope(
 ) -> TemporalScope | None:
     """Build a v2 scope only from one explicitly selected source per stream.
 
-    When source_selection is omitted, each evidenced stream must have exactly
-    one producer/evidence-type source. Multiple sources are ambiguous and
-    return None rather than being unioned into an inflated coverage claim.
+    Video scope is based exclusively on sequential decoder evidence. Motion,
+    object, and action inference evidence describes task-specific analysis and
+    is retained in CoverageResult, but cannot establish generic video-stream
+    availability. Audio scope may use one evidenced audio producer; multiple
+    distinct audio producers are ambiguous and return None rather than being
+    unioned into an inflated coverage claim.
 
     Audio-only evidence is intentionally insufficient: TemporalScope requires
     verified video coverage to establish the source presentation timebase.
