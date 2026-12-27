@@ -156,3 +156,100 @@ def test_callback_errors_are_not_misreported_as_decode_errors(monkeypatch):
 def test_rejects_invalid_chunk_size(monkeypatch, chunk_seconds):
     with pytest.raises(ValueError, match="chunk_seconds"):
         decode_video_coverage("ride.mp4", chunk_seconds=chunk_seconds)
+
+
+def test_pts_discontinuity_is_preserved_as_a_coverage_gap(monkeypatch):
+    frames = [
+        _Frame(0), _Frame(1), _Frame(2),
+        _Frame(5), _Frame(6), _Frame(7),
+    ]
+    container = _Container(frames)
+    _install_av(monkeypatch, container)
+    evidence = []
+
+    summary = decode_video_coverage(
+        "ride.mp4",
+        on_chunk_completed=evidence.append,
+        chunk_seconds=0.5,
+    )
+
+    assert summary.frame_count == 6
+    intervals = [(item.start_seconds, item.end_seconds) for item in evidence]
+    assert intervals == pytest.approx([(0.0, 0.3), (0.5, 0.8)])
+
+
+def test_last_frame_without_duration_is_not_extended_to_guessed_eof(monkeypatch):
+    container = _Container([
+        _Frame(0), _Frame(1), _Frame(2, duration=None),
+    ])
+    _install_av(monkeypatch, container)
+    evidence = []
+
+    summary = decode_video_coverage(
+        "ride.mp4",
+        on_chunk_completed=evidence.append,
+        chunk_seconds=1,
+    )
+
+    assert summary.frame_count == 3
+    assert summary.duration_seconds == pytest.approx(0.2)
+    assert [(item.start_seconds, item.end_seconds) for item in evidence] == [
+        (0.0, 0.2)
+    ]
+
+
+def test_non_monotonic_pts_fails_without_claiming_unfinished_interval(monkeypatch):
+    container = _Container([
+        _Frame(0), _Frame(1), _Frame(2), _Frame(1),
+    ])
+    _install_av(monkeypatch, container)
+    evidence = []
+
+    with pytest.raises(VideoCoverageDecodeError, match="not strictly increasing"):
+        decode_video_coverage(
+            "ride.mp4",
+            on_chunk_completed=evidence.append,
+            chunk_seconds=0.2,
+        )
+
+    assert [(item.start_seconds, item.end_seconds) for item in evidence] == [
+        (0.0, 0.2)
+    ]
+
+
+def test_real_pyav_encoded_video_produces_pts_coverage(tmp_path):
+    av = pytest.importorskip("av")
+    np = pytest.importorskip("numpy")
+    path = str(tmp_path / "synthetic.mkv")
+
+    output = av.open(path, mode="w")
+    stream = output.add_stream("mpeg4", rate=10)
+    stream.width = 64
+    stream.height = 48
+    stream.pix_fmt = "yuv420p"
+    for index in range(12):
+        pixels = np.full((48, 64, 3), index * 10, dtype=np.uint8)
+        frame = av.VideoFrame.from_ndarray(pixels, format="rgb24")
+        for packet in stream.encode(frame):
+            output.mux(packet)
+    for packet in stream.encode():
+        output.mux(packet)
+    output.close()
+
+    evidence = []
+    summary = decode_video_coverage(
+        path,
+        on_chunk_completed=evidence.append,
+        chunk_seconds=0.4,
+    )
+
+    assert summary.frame_count == 12
+    assert summary.evidence_count == len(evidence)
+    assert summary.duration_seconds == pytest.approx(1.2, abs=0.11)
+    assert evidence
+    assert evidence[0].start_seconds == pytest.approx(0.0, abs=0.01)
+    assert evidence[-1].end_seconds == pytest.approx(1.2, abs=0.11)
+    assert all(
+        left.end_seconds <= right.start_seconds + 1e-9
+        for left, right in zip(evidence, evidence[1:])
+    )
