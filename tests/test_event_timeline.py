@@ -65,10 +65,14 @@ def test_groups_fire_reference_windows_and_preserves_weak_last_sighting():
     assert candidate.first_seen_seconds == 0.0
     assert candidate.last_seen_seconds == 3.6
     assert candidate.detections[-1].confidence == 0.25
-    assert candidate.gaps[-1].kind == "unobserved"
-    assert candidate.gaps[-1].start_seconds == 1.4
-    assert candidate.gaps[-1].end_seconds == 3.2
-    assert candidate.gaps[-1].observations == ()
+    # The first gap spans the unannotated interval between the two sighting
+    # windows. The final pair also has its own short unobserved gap.
+    assert candidate.gaps[0].kind == "unobserved"
+    assert candidate.gaps[0].start_seconds == 1.4
+    assert candidate.gaps[0].end_seconds == 3.2
+    assert candidate.gaps[0].observations == ()
+    assert candidate.gaps[-1].start_seconds == 3.4
+    assert candidate.gaps[-1].end_seconds == 3.6
 
 
 def test_explicit_absence_splits_candidates():
