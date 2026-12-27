@@ -3,6 +3,7 @@
 # list (~20 MB) rather than the full requirements.txt (~1.9 GB).
 pytest
 numpy
+av  # exercise the real PyAV video decoder with a synthetic encoded file
 
 # The sidecar tests (test_combine_endpoint, test_scan_folder, …) import
 # sidecar/server.py, which imports FastAPI at module scope. These are small pure
