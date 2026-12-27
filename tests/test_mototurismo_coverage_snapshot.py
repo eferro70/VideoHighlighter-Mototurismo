@@ -112,7 +112,7 @@ def test_temporal_scope_v2_requires_video_evidence():
     ) is None
 
 
-def test_temporal_scope_v2_uses_consolidated_video_and_audio_intervals():
+def test_temporal_scope_v2_does_not_treat_transcript_as_audio_decode():
     collector = CoverageEvidenceCollector()
     collector.add(_evidence("video", 0, 10, "video_decoder"))
     collector.add(_evidence("audio", 2, 10, "transcript"))
@@ -141,13 +141,11 @@ def test_temporal_scope_v2_uses_consolidated_video_and_audio_intervals():
 
     assert scope is not None
     assert scope.schema_version == 2
-    assert scope.scope_kind == "partial"
-    assert scope.processed_duration_seconds == 8
+    assert scope.scope_kind == "full"
+    assert scope.processed_duration_seconds == 10
+    assert set(scope.streams) == {"video"}
     assert scope.streams["video"].coverage_intervals == (
         TemporalInterval(0, 10),
-    )
-    assert scope.streams["audio"].coverage_intervals == (
-        TemporalInterval(2, 10),
     )
 
 
@@ -237,3 +235,53 @@ def test_temporal_scope_does_not_union_different_audio_producers():
         requested=TemporalInterval(0, 10),
         stream_metadata=metadata,
     ) is None
+
+
+
+def test_temporal_scope_ignores_task_audio_and_video_evidence_when_decoder_exists():
+    collector = CoverageEvidenceCollector()
+    collector.add(_evidence("video", 0, 10, "video_decoder"))
+    collector.add(_evidence("video", 0, 4, "motion"))
+    collector.add(_evidence("video", 4, 10, "objects"))
+    collector.add(_evidence("audio", 0, 10, "transcript"))
+    result = collector.build(TemporalInterval(0, 10))
+
+    scope = build_temporal_scope(
+        result,
+        source_duration_seconds=10,
+        requested=TemporalInterval(0, 10),
+        stream_metadata=_video_metadata(),
+    )
+
+    assert scope is not None
+    assert scope.scope_kind == "full"
+    assert set(scope.streams) == {"video"}
+    assert scope.processed_duration_seconds == 10
+
+
+def test_temporal_scope_includes_audio_only_with_dedicated_decode_evidence():
+    collector = CoverageEvidenceCollector()
+    collector.add(_evidence("video", 0, 10, "video_decoder"))
+    collector.add(_evidence("audio", 0, 10, "audio_decoder"))
+    result = collector.build(TemporalInterval(0, 10))
+
+    metadata = _video_metadata()
+    metadata["audio"] = {
+        "method": "sequential_audio_decode",
+        "measured": True,
+        "sample_rate_hz": 48000,
+    }
+
+    scope = build_temporal_scope(
+        result,
+        source_duration_seconds=10,
+        requested=TemporalInterval(0, 10),
+        stream_metadata=metadata,
+        source_selection={
+            "video": ("video_decoder", "decoded_chunk"),
+            "audio": ("audio_decoder", "completed_chunk"),
+        },
+    )
+
+    assert scope is not None
+    assert set(scope.streams) == {"video", "audio"}
