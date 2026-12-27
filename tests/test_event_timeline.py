@@ -6,12 +6,14 @@ from modules.media.event_timeline import (
 )
 
 
-def obs(timestamp, state="present", *, event="fire", source="human"):
+def obs(timestamp, state="present", *, event="fire", source="human",
+        confidence=None):
     return EventObservation(
         event_type=event,
         timestamp_seconds=timestamp,
         state=state,
         source=source,
+        confidence=confidence,
     )
 
 
@@ -45,10 +47,12 @@ def test_groups_sightings_across_occlusion_without_claiming_continuity():
     assert all(item.state != "present" for item in candidate.gaps[-1].observations)
 
 
-def test_groups_fire_reference_windows_across_unannotated_gap():
+def test_groups_fire_reference_windows_and_preserves_weak_last_sighting():
     observations = [
         *(obs(frame / 5) for frame in range(8)),
-        *(obs(frame / 5) for frame in (17, 18, 19)),
+        obs(3.2),
+        obs(3.4),
+        obs(3.6, confidence=0.25),
     ]
 
     candidates = group_event_observations(
@@ -60,6 +64,7 @@ def test_groups_fire_reference_windows_across_unannotated_gap():
     assert len(candidate.detections) == 11
     assert candidate.first_seen_seconds == 0.0
     assert candidate.last_seen_seconds == 3.6
+    assert candidate.detections[-1].confidence == 0.25
     assert candidate.gaps[-1].kind == "unobserved"
     assert candidate.gaps[-1].start_seconds == 1.4
     assert candidate.gaps[-1].end_seconds == 3.2
@@ -140,6 +145,12 @@ def test_rejects_invalid_max_gap(max_gap):
 def test_rejects_invalid_observation_state(state):
     with pytest.raises(ValueError):
         obs(0.0, state)
+
+
+@pytest.mark.parametrize("confidence", [-0.1, 1.1, float("nan"), True])
+def test_rejects_invalid_confidence(confidence):
+    with pytest.raises((TypeError, ValueError)):
+        obs(0.0, confidence=confidence)
 
 
 def test_rejects_duplicate_timestamps_for_same_event_and_source():
