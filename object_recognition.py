@@ -35,6 +35,70 @@ class ObjectCoverageCallbackError(Exception):
     """A completed object inference interval could not be persisted."""
 
 
+class ObjectEventObservationCallbackError(Exception):
+    """A detected event observation could not be delivered to its recorder."""
+
+
+def _report_object_event_observations(
+    callback, objects, bbox_data, timestamp_seconds,
+    time_offset_seconds=0.0, source="object_detector",
+):
+    """Emit one positive event observation per class and sampled frame.
+
+    Multiple boxes of the same class in one frame are reduced to the highest
+    confidence so the event timeline receives unique timestamps per class.
+    Missing detections are deliberately not emitted as negative observations:
+    they may reflect occlusion, sampling, or model limitations.
+    """
+    if callback is None or timestamp_seconds is None:
+        return 0
+
+    import math
+    from modules.media.event_timeline import EventObservation
+
+    try:
+        timestamp = float(timestamp_seconds)
+        offset = float(time_offset_seconds)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if not math.isfinite(timestamp) or not math.isfinite(offset):
+        return 0
+    timestamp += offset
+    if timestamp < 0:
+        return 0
+
+    best_by_class = {}
+    for name, bbox in zip(objects or (), bbox_data or ()):
+        try:
+            class_name = str(name).strip()
+            confidence = float(bbox[4])
+        except (TypeError, ValueError, IndexError, OverflowError):
+            continue
+        if not class_name or not math.isfinite(confidence) or not 0 <= confidence <= 1:
+            continue
+        if class_name not in best_by_class or confidence > best_by_class[class_name]:
+            best_by_class[class_name] = confidence
+
+    emitted = 0
+    for class_name, confidence in sorted(best_by_class.items()):
+        observation = EventObservation(
+            event_type=class_name,
+            timestamp_seconds=timestamp,
+            state="present",
+            source=source,
+            confidence=confidence,
+        )
+        try:
+            callback(observation)
+        except Exception as exc:
+            raise ObjectEventObservationCallbackError(
+                f"Could not deliver {class_name!r} observation at "
+                f"{timestamp:.3f}s: {exc}"
+            ) from exc
+        emitted += 1
+    return emitted
+
+
 def _report_object_frame_coverage(
     callback, frame_idx, start_seconds, end_seconds, time_offset_seconds=0.0
 ):
@@ -323,7 +387,9 @@ def run_object_detection_single(video_path, model, highlight_objects, log_fn=pri
                                 annotated_output=None, device="cpu",
                                 confidence_threshold=DEFAULT_CONFIDENCE_THRESHOLD,
                                 preview_fn=None, coverage_evidence_callback=None,
-                                time_offset_seconds=0.0):
+                                time_offset_seconds=0.0,
+                                event_observation_callback=None,
+                                event_observation_source="object_detector"):
     """
     Single-threaded object detection with progress tracking and cancellation support.
     Used by the pipeline for integrated processing with a pre-loaded model.
@@ -440,6 +506,19 @@ def run_object_detection_single(video_path, model, highlight_objects, log_fn=pri
                             confidence_threshold=confidence_threshold, device=device
                         )
 
+                        # Record positive event observations at the measured
+                        # frame timestamp. No detection is not an "absent" label:
+                        # it may be an occlusion or a model/sampling limitation.
+                        if event_observation_callback is not None:
+                            _report_object_event_observations(
+                                event_observation_callback,
+                                objs,
+                                bbox_data,
+                                current_timestamp,
+                                time_offset_seconds=time_offset_seconds,
+                                source=event_observation_source,
+                            )
+
                         # Inference completed successfully, even if no objects
                         # matched the requested classes. The next decoded frame
                         # will provide this frame's measured display end time.
@@ -503,14 +582,15 @@ def run_object_detection_single(video_path, model, highlight_objects, log_fn=pri
                                         log_fn(f"⚠️ Live preview frame failed "
                                                f"(reported once per run): {e}")
 
-                    except ObjectCoverageCallbackError:
+                    except (ObjectCoverageCallbackError,
+                            ObjectEventObservationCallbackError):
                         raise
                     except Exception as e:
                         log_fn(f"⚠️ Error in object detection at frame {frame_idx}: {e}")
 
             frame_idx += 1
 
-    except ObjectCoverageCallbackError:
+    except (ObjectCoverageCallbackError, ObjectEventObservationCallbackError):
         raise
     except Exception as e:
         log_fn(f"❌ Object detection error: {e}")
