@@ -50,10 +50,11 @@ def _select_sources(
     # CoverageResult, independently grouped by producer and evidence type.
     video_source = ("video_decoder", "decoded_chunk")
     video_sources = available.get("video", {})
-    if video_source not in video_sources:
-        return None
 
     if source_selection is None:
+        if video_source not in video_sources:
+            return None
+
         selected = {"video": video_sources[video_source]}
         # Transcript/classifier evidence proves task execution, not generic
         # audio-stream decoding. Reserve audio scope for a future sequential
