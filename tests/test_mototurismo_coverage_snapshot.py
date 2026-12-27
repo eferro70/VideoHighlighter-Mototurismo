@@ -1,3 +1,4 @@
+import pytest
 from modules.media.coverage_evidence import CoverageEvidence, CoverageEvidenceCollector
 from modules.mototurismo.analysis.coverage_scope import build_temporal_scope
 from modules.mototurismo.analysis.snapshot_service import persist_cached_analysis
@@ -17,7 +18,11 @@ def _evidence(stream, start, end, producer):
         start_seconds=start,
         end_seconds=end,
         producer=producer,
-        evidence_type="completed_chunk",
+        evidence_type=(
+            "decoded_chunk"
+            if stream == "video" and producer == "video_decoder"
+            else "completed_chunk"
+        ),
         evidence_id=f"{producer}-{start}",
     )
 
@@ -174,8 +179,9 @@ def test_temporal_scope_does_not_union_different_video_producers():
     ) is None
 
 
-def test_temporal_scope_can_select_one_video_producer_explicitly():
+def test_temporal_scope_explicitly_selects_only_video_decoder():
     collector = CoverageEvidenceCollector()
+    collector.add(_evidence("video", 0, 10, "video_decoder"))
     collector.add(_evidence("video", 0, 5, "motion"))
     collector.add(_evidence("video", 5, 10, "objects"))
     result = collector.build(TemporalInterval(0, 10))
@@ -185,15 +191,30 @@ def test_temporal_scope_can_select_one_video_producer_explicitly():
         source_duration_seconds=10,
         requested=TemporalInterval(0, 10),
         stream_metadata=_video_metadata(),
-        source_selection={"video": ("motion", "completed_chunk")},
+        source_selection={"video": ("video_decoder", "decoded_chunk")},
     )
 
     assert scope is not None
-    assert scope.scope_kind == "partial"
+    assert scope.scope_kind == "full"
     assert scope.streams["video"].coverage_intervals == (
-        TemporalInterval(0, 5),
+        TemporalInterval(0, 10),
     )
-    assert scope.processed_duration_seconds == 5
+    assert scope.processed_duration_seconds == 10
+
+
+def test_temporal_scope_rejects_detector_as_video_stream_source():
+    collector = CoverageEvidenceCollector()
+    collector.add(_evidence("video", 0, 5, "motion"))
+    result = collector.build(TemporalInterval(0, 10))
+
+    with pytest.raises(ValueError, match="video_decoder"):
+        build_temporal_scope(
+            result,
+            source_duration_seconds=10,
+            requested=TemporalInterval(0, 10),
+            stream_metadata=_video_metadata(),
+            source_selection={"video": ("motion", "completed_chunk")},
+        )
 
 
 def test_temporal_scope_does_not_union_different_audio_producers():
