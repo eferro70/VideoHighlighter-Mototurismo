@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from modules.mototurismo.analysis.snapshot_service import persist_analysis_data
-from modules.mototurismo.library.paths import database_path
 
 
 def persist_worker_analysis(
@@ -39,11 +38,17 @@ def persist_worker_analysis(
     ):
         stream_metadata = None
 
+    database_file = recorder.connection.execute(
+        "PRAGMA database_list"
+    ).fetchone()["file"]
+    if not database_file:
+        raise RuntimeError("Coverage recorder database must be a file-backed SQLite database")
+
     return persist_analysis_data(
         recorder.connection,
         payload,
         video_path,
-        payload_dir=Path(database_path()).parent / "snapshots",
+        payload_dir=Path(database_file).expanduser().resolve().parent / "snapshots",
         cache_params=analysis_parameters,
         video_metadata=video_metadata,
         coverage_run_id=coverage_run_id,
