@@ -343,3 +343,93 @@ def test_recorder_result_is_attached_to_snapshot_with_decoder_only_scope(tmp_pat
         )
     finally:
         reopened.close()
+
+
+def test_real_pyav_decode_flows_through_recorder_into_snapshot(tmp_path):
+    import av
+    import numpy as np
+
+    from modules.media.video_coverage import decode_video_coverage
+    from modules.mototurismo.analysis.coverage_recorder import (
+        CoverageEvidenceRecorder,
+    )
+
+    video_path = tmp_path / "real-decoder-snapshot.mkv"
+    encoded = av.open(str(video_path), mode="w")
+    stream = encoded.add_stream("mpeg4", rate=10)
+    stream.width = 64
+    stream.height = 48
+    stream.pix_fmt = "yuv420p"
+    for index in range(20):
+        pixels = np.full((48, 64, 3), index * 7, dtype=np.uint8)
+        frame = av.VideoFrame.from_ndarray(pixels, format="rgb24")
+        for packet in stream.encode(frame):
+            encoded.mux(packet)
+    for packet in stream.encode():
+        encoded.mux(packet)
+    encoded.close()
+
+    database_path = tmp_path / "real-decoder-snapshot.sqlite3"
+    recorder = CoverageEvidenceRecorder(
+        database_path=database_path,
+        run_id="pyav-snapshot-run",
+    )
+    try:
+        summary = decode_video_coverage(
+            str(video_path),
+            on_chunk_completed=lambda item: recorder.callback(video_path, item),
+            chunk_seconds=0.5,
+        )
+        assert summary.frame_count == 20
+        assert summary.evidence_count > 1
+
+        # A semantic detector can contribute task evidence without expanding
+        # the stream-level scope established by the sequential decoder.
+        recorder.callback(
+            video_path,
+            _evidence("video", 0, 0.5, "motion"),
+        )
+
+        result = persist_cached_analysis(
+            recorder.connection,
+            _Cache(),
+            video_path,
+            payload_dir=tmp_path / "snapshots",
+            video_metadata={"duration": summary.duration_seconds, "fps": 10.0},
+            coverage_run_id=recorder.run_id,
+            coverage_stream_metadata={
+                "video": {
+                    "method": "sequential_pyav_pts_decode",
+                    "measured": True,
+                }
+            },
+        )
+        snapshot = AnalysisSnapshotRepository(recorder.connection).get(
+            result.snapshot_id
+        )
+
+        assert snapshot.coverage_run_id == "pyav-snapshot-run"
+        assert snapshot.coverage_result is not None
+        assert len(snapshot.coverage_result.evidence) == (
+            summary.evidence_count + 1
+        )
+        assert snapshot.temporal_scope is not None
+        assert set(snapshot.temporal_scope.streams) == {"video"}
+        assert snapshot.temporal_scope.streams["video"].coverage_intervals
+        assert ("video", "motion", "completed_chunk") in (
+            snapshot.coverage_result.coverage_by_source
+        )
+    finally:
+        recorder.close()
+
+    reopened = connect_database(database_path)
+    try:
+        restored = AnalysisSnapshotRepository(reopened).get(result.snapshot_id)
+        assert restored.coverage_result.to_dict() == (
+            snapshot.coverage_result.to_dict()
+        )
+        assert restored.temporal_scope.to_dict() == (
+            snapshot.temporal_scope.to_dict()
+        )
+    finally:
+        reopened.close()
