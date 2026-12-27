@@ -201,26 +201,24 @@ def test_temporal_scope_rejects_detector_as_video_stream_source():
         )
 
 
-def test_temporal_scope_does_not_union_different_audio_producers():
+def test_temporal_scope_ignores_multiple_task_audio_producers():
     collector = CoverageEvidenceCollector()
     collector.add(_evidence("video", 0, 10, "video_decoder"))
     collector.add(_evidence("audio", 0, 5, "transcript"))
     collector.add(_evidence("audio", 5, 10, "audio_classifier"))
     result = collector.build(TemporalInterval(0, 10))
 
-    metadata = _video_metadata()
-    metadata["audio"] = {
-        "method": "measured_audio_chunks",
-        "measured": True,
-        "sample_rate_hz": 48000,
-    }
-
-    assert build_temporal_scope(
+    scope = build_temporal_scope(
         result,
         source_duration_seconds=10,
         requested=TemporalInterval(0, 10),
-        stream_metadata=metadata,
-    ) is None
+        stream_metadata=_video_metadata(),
+    )
+
+    assert scope is not None
+    assert scope.scope_kind == "full"
+    assert set(scope.streams) == {"video"}
+    assert scope.processed_duration_seconds == 10
 
 
 
