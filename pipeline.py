@@ -734,6 +734,7 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         # Initialize variables that might come from cache
         transcript_segments = []
         object_detections = {}
+        event_observations = []
         action_detections = []
         scenes = []
         motion_events = []
@@ -1384,6 +1385,12 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
             # behind it — silently, because an empty list is a legal answer.
             object_bboxes_cache = list(
                 (cached_data or {}).get("object_bboxes") or [])
+            if isinstance((cached_data or {}).get("event_observations"), list):
+                from modules.media.event_timeline import EventObservation
+                event_observations = [
+                    EventObservation.from_dict(item)
+                    for item in cached_data["event_observations"]
+                ]
             if object_bboxes_cache:
                 log(f"ℹ Reusing {len(object_bboxes_cache)} cached detection "
                     "frame(s) for the report")
@@ -1404,7 +1411,13 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                         object_annotated_path = os.path.join(temp_folder, f"{video_basename}_objects_annotated.mp4")
                         log(f"🎨 Object bounding boxes enabled, output: {object_annotated_path}")
 
-                    from object_recognition import ObjectCoverageCallbackError
+                    from object_recognition import (
+                        ObjectCoverageCallbackError,
+                        ObjectEventObservationCallbackError,
+                    )
+
+                    def report_object_event_observation(observation):
+                        event_observations.append(observation)
 
                     def report_object_coverage(evidence):
                         try:
@@ -1433,7 +1446,10 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                                 if coverage_evidence_callback is not None else None
                             ),
                             time_offset_seconds=RANGE_START,
+                            event_observation_callback=report_object_event_observation,
                         )
+                    except ObjectEventObservationCallbackError as exc:
+                        raise AnalysisCallbackError(str(exc)) from exc
                     except ObjectCoverageCallbackError as exc:
                         raise CoverageEvidenceCallbackError(str(exc)) from exc
                     for sec, names in std_det.items():
@@ -1796,6 +1812,18 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     motion_curve=motion_curve,
                     motion_stops=motion_stops,
                 )
+                from modules.media.event_timeline import group_event_observations
+                event_max_gap = float(gui_config.get("event_max_gap_seconds", 2.0))
+                event_candidates = group_event_observations(
+                    event_observations,
+                    max_gap_seconds=event_max_gap,
+                )
+                analysis_data["event_timeline"] = {
+                    "schema": "mototurismo-event-timeline/1",
+                    "max_gap_seconds": event_max_gap,
+                    "observations": [item.to_dict() for item in event_observations],
+                    "candidates": [item.to_dict() for item in event_candidates],
+                }
                 analysis_data["analysis_parameters"] = analysis_params
 
             except Exception as e:
@@ -1841,6 +1869,22 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                         log(f"Full error: {traceback.format_exc()}")
                 else:
                     log("✅ Analysis data collected for external persistence.")
+
+        # Preserve event observations already present in a cache. A cached
+        # pass does not rerun the detector and must not manufacture negatives.
+        if using_cache and isinstance(analysis_data, dict):
+            if "event_timeline" not in analysis_data and event_observations:
+                from modules.media.event_timeline import group_event_observations
+                event_max_gap = float(gui_config.get("event_max_gap_seconds", 2.0))
+                event_candidates = group_event_observations(
+                    event_observations, max_gap_seconds=event_max_gap
+                )
+                analysis_data["event_timeline"] = {
+                    "schema": "mototurismo-event-timeline/1",
+                    "max_gap_seconds": event_max_gap,
+                    "observations": [item.to_dict() for item in event_observations],
+                    "candidates": [item.to_dict() for item in event_candidates],
+                }
 
         # ========== END CACHE SAVE ==========
 
