@@ -269,3 +269,77 @@ def test_temporal_scope_includes_audio_only_with_dedicated_decode_evidence():
 
     assert scope is not None
     assert set(scope.streams) == {"video", "audio"}
+
+
+
+def test_recorder_result_is_attached_to_snapshot_with_decoder_only_scope(tmp_path):
+    from modules.mototurismo.analysis.coverage_recorder import (
+        CoverageEvidenceRecorder,
+    )
+
+    database_path = tmp_path / "recorder-snapshot.sqlite3"
+    video_path = tmp_path / "ride-with-coverage.mp4"
+    video_path.write_bytes(b"video-with-coverage")
+    recorder = CoverageEvidenceRecorder(
+        database_path=database_path,
+        run_id="snapshot-run",
+    )
+
+    recorder.callback(video_path, _evidence("video", 0, 10, "video_decoder"))
+    recorder.callback(video_path, _evidence("video", 0, 4, "motion"))
+    recorder.callback(video_path, _evidence("audio", 0, 10, "transcript"))
+
+    result = persist_cached_analysis(
+        recorder.connection,
+        _Cache(),
+        video_path,
+        payload_dir=tmp_path / "snapshots",
+        video_metadata={"duration": 10.0, "fps": 30.0},
+        coverage_run_id=recorder.run_id,
+        coverage_stream_metadata={
+            "video": {
+                "method": "sequential_pyav_pts_decode",
+                "measured": True,
+                "frame_rate_mode": "cfr",
+                "boundary_resolution_seconds": 0.1,
+                "first_pts_seconds": 0.0,
+                "last_pts_seconds": 9.9,
+            }
+        },
+    )
+    snapshot = AnalysisSnapshotRepository(recorder.connection).get(
+        result.snapshot_id
+    )
+
+    assert snapshot.coverage_run_id == "snapshot-run"
+    assert snapshot.coverage_result is not None
+    assert len(snapshot.coverage_result.evidence) == 3
+    assert snapshot.temporal_scope is not None
+    assert snapshot.scope_kind == "full"
+    assert set(snapshot.temporal_scope.streams) == {"video"}
+    assert snapshot.temporal_scope.streams["video"].coverage_intervals == (
+        TemporalInterval(0, 10),
+    )
+    # Task evidence remains auditable in CoverageResult but cannot widen
+    # or supplement the decoder-derived stream scope.
+    assert ("video", "motion", "completed_chunk") in (
+        snapshot.coverage_result.coverage_by_source
+    )
+    assert ("audio", "transcript", "completed_chunk") in (
+        snapshot.coverage_result.coverage_by_source
+    )
+
+    recorder.close()
+
+    reopened = connect_database(database_path)
+    try:
+        restored = AnalysisSnapshotRepository(reopened).get(result.snapshot_id)
+        assert restored.coverage_run_id == "snapshot-run"
+        assert restored.coverage_result.to_dict() == (
+            snapshot.coverage_result.to_dict()
+        )
+        assert restored.temporal_scope.to_dict() == (
+            snapshot.temporal_scope.to_dict()
+        )
+    finally:
+        reopened.close()
