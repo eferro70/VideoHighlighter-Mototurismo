@@ -99,6 +99,14 @@ class EventGap:
         object.__setattr__(self, "start_seconds", start)
         object.__setattr__(self, "end_seconds", end)
 
+    def to_dict(self) -> dict:
+        return {
+            "start_seconds": self.start_seconds,
+            "end_seconds": self.end_seconds,
+            "kind": self.kind,
+            "observations": [item.to_dict() for item in self.observations],
+        }
+
 
 @dataclass(frozen=True)
 class EventCandidate:
@@ -127,6 +135,38 @@ class EventCandidate:
             for item in self.observations
         ):
             raise ValueError("candidate observations must share event_type and source")
+
+    def to_dict(self) -> dict:
+        return {
+            "event_type": self.event_type,
+            "timestamp_seconds": self.timestamp_seconds,
+            "state": self.state,
+            "source": self.source,
+            "confidence": self.confidence,
+        }
+
+    @classmethod
+    def from_dict(cls, value) -> "EventObservation":
+        if not isinstance(value, dict):
+            raise TypeError("observation must be an object")
+        expected = {
+            "event_type", "timestamp_seconds", "state", "source", "confidence"
+        }
+        if set(value) != expected:
+            raise ValueError("observation fields mismatch")
+        return cls(**value)
+
+    def to_dict(self) -> dict:
+        return {
+            "event_type": self.event_type,
+            "source": self.source,
+            "observations": [item.to_dict() for item in self.observations],
+            "detections": [item.to_dict() for item in self.detections],
+            "gaps": [item.to_dict() for item in self.gaps],
+            "first_seen_seconds": self.first_seen_seconds,
+            "last_seen_seconds": self.last_seen_seconds,
+            "span_seconds": self.span_seconds,
+        }
 
     @property
     def detections(self) -> tuple[EventObservation, ...]:
