@@ -620,6 +620,11 @@ class Worker(QThread):
         try:
             self._is_running = True
             coverage_recorder = CoverageEvidenceRecorder()
+            from modules.mototurismo.analysis.worker_persistence import persist_worker_analysis
+
+            def persist_callback(**kwargs):
+                result = persist_worker_analysis(coverage_recorder, **kwargs)
+                self.log.emit(f"📚 Snapshot persisted: {result.snapshot_id}")
 
             def pausing_progress(cur, tot, task, det):
                 self._pause_event.wait()  # blocks while paused
@@ -650,6 +655,7 @@ class Worker(QThread):
                 # hands the request off to the GUI's reuse-aware handler.
                 timeline_fn=lambda path, data: self.timeline_requested.emit(str(path), data),
                 coverage_evidence_callback=coverage_recorder.callback,
+                analysis_callback=persist_callback,
             )
 
             if self._cancel_flag.is_set():
@@ -665,6 +671,8 @@ class Worker(QThread):
             self.log.emit(f"Full traceback: {traceback.format_exc()}")
             self.finished.emit("")
         finally:
+            if coverage_recorder is not None:
+                coverage_recorder.close()
             self._is_running = False
 
     def cancel(self):
