@@ -225,6 +225,43 @@ def test_real_pipeline_cache_snapshot_survives_database_restart(
         "scenes": [{"start": 0.0, "end": duration}],
         "motion_events": [3.0],
         "motion_peaks": [4.0],
+        "event_timeline": {
+            "schema": "mototurismo-event-timeline/1",
+            "max_gap_seconds": 2.0,
+            "observations": [
+                {"event_type": "fire", "timestamp_seconds": 3.0, "state": "present", "source": "object_detector", "confidence": 0.94},
+                {"event_type": "fire", "timestamp_seconds": 3.5, "state": "unknown", "source": "object_detector", "confidence": None},
+                {"event_type": "fire", "timestamp_seconds": 4.0, "state": "present", "source": "object_detector", "confidence": 0.88},
+            ],
+            "candidates": [
+                {
+                    "event_type": "fire",
+                    "source": "object_detector",
+                    "observations": [
+                        {"event_type": "fire", "timestamp_seconds": 3.0, "state": "present", "source": "object_detector", "confidence": 0.94},
+                        {"event_type": "fire", "timestamp_seconds": 3.5, "state": "unknown", "source": "object_detector", "confidence": None},
+                        {"event_type": "fire", "timestamp_seconds": 4.0, "state": "present", "source": "object_detector", "confidence": 0.88},
+                    ],
+                    "detections": [
+                        {"event_type": "fire", "timestamp_seconds": 3.0, "state": "present", "source": "object_detector", "confidence": 0.94},
+                        {"event_type": "fire", "timestamp_seconds": 4.0, "state": "present", "source": "object_detector", "confidence": 0.88},
+                    ],
+                    "gaps": [
+                        {
+                            "start_seconds": 3.0,
+                            "end_seconds": 4.0,
+                            "kind": "unknown",
+                            "observations": [
+                                {"event_type": "fire", "timestamp_seconds": 3.5, "state": "unknown", "source": "object_detector", "confidence": None}
+                            ],
+                        }
+                    ],
+                    "first_seen_seconds": 3.0,
+                    "last_seen_seconds": 4.0,
+                    "span_seconds": 1.0,
+                }
+            ],
+        },
         "motion_curve": None,
         "motion_stops": [],
         "audio": {
@@ -378,6 +415,7 @@ def test_real_pipeline_cache_snapshot_survives_database_restart(
         assert any("Loaded from cache (" in entry for entry in pipeline_logs)
         assert len(callback_calls) == 1
         assert callback_calls[0][3] is True
+        assert callback_calls[0][1]["event_timeline"] == cached_analysis["event_timeline"]
         assert len(callback_results) == 1
         assert cache.stats["hits"] == 2  # pipeline read + persistence read
         assert cache.stats["misses"] == 0
@@ -427,6 +465,8 @@ def test_real_pipeline_cache_snapshot_survives_database_restart(
         assert payload["payload"]["transcript"] == cached_analysis["transcript"]
         assert payload["payload"]["objects"] == cached_analysis["objects"]
         assert payload["payload"]["motion_peaks"] == cached_analysis["motion_peaks"]
+        assert payload["payload"]["event_timeline"] == cached_analysis["event_timeline"]
+        assert payload["payload"]["event_timeline"]["candidates"][0]["gaps"][0]["kind"] == "unknown"
 
         assert len(callback_calls) == 1
         assert forbidden_calls == []
