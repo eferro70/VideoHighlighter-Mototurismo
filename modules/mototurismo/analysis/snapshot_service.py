@@ -16,7 +16,12 @@ from modules.mototurismo.analysis.cache_adapter import (
     SNAPSHOT_SCHEMA,
     adapt_cache_data,
 )
+from modules.mototurismo.analysis.coverage_scope import build_temporal_scope
 from modules.mototurismo.library.database import utc_now
+from modules.mototurismo.library.repositories.coverage_evidence import (
+    CoverageEvidenceRepository,
+)
+from modules.mototurismo.library.temporal_scope import TemporalInterval
 from modules.mototurismo.library.repositories.analysis_snapshots import (
     AnalysisSnapshotRepository,
 )
@@ -121,6 +126,8 @@ def persist_cached_analysis(
     required_coverage: Sequence[str] = (),
     model_versions: Mapping[str, Any] | None = None,
     video_metadata: Mapping[str, Any] | None = None,
+    coverage_run_id: str | None = None,
+    coverage_stream_metadata: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> SnapshotResult:
     """Persist an existing compatible cache without running the video pipeline."""
     path = _normalise_path(video_path)
@@ -215,6 +222,47 @@ def persist_cached_analysis(
         parameters = {}
 
     analysis_key = analysis.get("analysis_key") or "legacy-cache"
+    coverage_result = None
+    temporal_scope = None
+    if coverage_run_id is not None:
+        if not isinstance(coverage_run_id, str) or not coverage_run_id.strip():
+            raise ValueError("coverage_run_id must be a non-empty string")
+        metadata = video_metadata
+        if metadata is None:
+            cached_metadata = cache_data.get("video_metadata")
+            metadata = cached_metadata if isinstance(cached_metadata, Mapping) else {}
+        duration = metadata.get("duration") if isinstance(metadata, Mapping) else None
+        requested = None
+        if (
+            isinstance(duration, (int, float))
+            and not isinstance(duration, bool)
+            and duration > 0
+        ):
+            requested = TemporalInterval(0.0, float(duration))
+
+        evidence_repository = CoverageEvidenceRepository(connection)
+        coverage_result = evidence_repository.build(
+            coverage_run_id.strip(), original_path, requested=requested
+        )
+        if not coverage_result.evidence:
+            raise ValueError(
+                f"Coverage run {coverage_run_id!r} has no evidence for this video"
+            )
+
+        if coverage_stream_metadata is not None:
+            if requested is None or duration is None:
+                raise ValueError(
+                    "video duration is required to build a TemporalScope"
+                )
+            temporal_scope = build_temporal_scope(
+                coverage_result,
+                source_duration_seconds=float(duration),
+                requested=requested,
+                stream_metadata=coverage_stream_metadata,
+            )
+    elif coverage_stream_metadata is not None:
+        raise ValueError("coverage_stream_metadata requires coverage_run_id")
+
     snapshot_created = False
 
     try:
@@ -231,6 +279,9 @@ def persist_cached_analysis(
             coverage=coverage,
             source_fingerprint=fingerprint,
             snapshot_id=snapshot_id,
+            temporal_scope=temporal_scope,
+            coverage_run_id=coverage_run_id.strip() if coverage_run_id else None,
+            coverage_result=coverage_result,
         )
         snapshot_created = True
 

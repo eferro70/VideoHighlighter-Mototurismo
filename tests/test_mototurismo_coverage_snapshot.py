@@ -1,0 +1,145 @@
+from modules.media.coverage_evidence import CoverageEvidence, CoverageEvidenceCollector
+from modules.mototurismo.analysis.coverage_scope import build_temporal_scope
+from modules.mototurismo.analysis.snapshot_service import persist_cached_analysis
+from modules.mototurismo.library.database import connect_database
+from modules.mototurismo.library.repositories.analysis_snapshots import (
+    AnalysisSnapshotRepository,
+)
+from modules.mototurismo.library.repositories.coverage_evidence import (
+    CoverageEvidenceRepository,
+)
+from modules.mototurismo.library.temporal_scope import TemporalInterval
+
+
+def _evidence(stream, start, end, producer):
+    return CoverageEvidence(
+        stream=stream,
+        start_seconds=start,
+        end_seconds=end,
+        producer=producer,
+        evidence_type="completed_chunk",
+        evidence_id=f"{producer}-{start}",
+    )
+
+
+def _cache_data():
+    return {
+        "cache_complete": True,
+        "pipeline_version": "coverage-test-1",
+        "analysis_signature": "coverage-test",
+        "analysis_parameters": {},
+        "video_metadata": {"duration": 20.0, "fps": 30.0},
+        "transcript": {"segments": [], "cached_full_transcript": True},
+        "objects": [],
+        "actions": [],
+        "actions_all": [],
+        "scenes": [],
+        "motion_events": [],
+        "audio": {},
+    }
+
+
+class _Cache:
+    def load(self, _path, params=None):
+        return _cache_data()
+
+
+def test_snapshot_persists_consolidated_result_and_run_reference(tmp_path):
+    database_path = tmp_path / "library.sqlite3"
+    video_path = tmp_path / "ride.mp4"
+    video_path.write_bytes(b"video")
+    connection = connect_database(database_path)
+    try:
+        evidence = CoverageEvidenceRepository(connection)
+        evidence.add("run-a", video_path, _evidence("audio", 0, 5, "transcript"))
+        evidence.add("run-a", video_path, _evidence("audio", 5, 10, "transcript"))
+
+        result = persist_cached_analysis(
+            connection,
+            _Cache(),
+            video_path,
+            payload_dir=tmp_path / "snapshots",
+            coverage_run_id="run-a",
+        )
+        snapshot = AnalysisSnapshotRepository(connection).get(result.snapshot_id)
+
+        assert snapshot.coverage_run_id == "run-a"
+        assert snapshot.coverage_result is not None
+        assert len(snapshot.coverage_result.evidence) == 2
+        source = ("audio", "transcript", "completed_chunk")
+        assert snapshot.coverage_result.coverage_by_source[source] == (
+            TemporalInterval(0, 10),
+        )
+        assert snapshot.coverage_result.gaps_by_source[source] == (
+            TemporalInterval(10, 20),
+        )
+        assert snapshot.scope_kind == "unknown"
+        assert snapshot.temporal_scope is None
+    finally:
+        connection.close()
+
+    reopened = connect_database(database_path)
+    try:
+        restored = AnalysisSnapshotRepository(reopened).get(result.snapshot_id)
+        assert restored.coverage_run_id == "run-a"
+        assert restored.coverage_result.to_dict() == snapshot.coverage_result.to_dict()
+    finally:
+        reopened.close()
+
+
+def test_temporal_scope_v2_requires_video_evidence():
+    collector = CoverageEvidenceCollector()
+    collector.add(_evidence("audio", 0, 10, "transcript"))
+    result = collector.build(TemporalInterval(0, 10))
+
+    assert build_temporal_scope(
+        result,
+        source_duration_seconds=10,
+        requested=TemporalInterval(0, 10),
+        stream_metadata={
+            "audio": {
+                "method": "completed_audio_chunks",
+                "measured": True,
+                "sample_rate_hz": 48000,
+            }
+        },
+    ) is None
+
+
+def test_temporal_scope_v2_uses_consolidated_video_and_audio_intervals():
+    collector = CoverageEvidenceCollector()
+    collector.add(_evidence("video", 0, 10, "video_decoder"))
+    collector.add(_evidence("audio", 2, 10, "transcript"))
+    result = collector.build(TemporalInterval(0, 10))
+
+    scope = build_temporal_scope(
+        result,
+        source_duration_seconds=10,
+        requested=TemporalInterval(0, 10),
+        stream_metadata={
+            "video": {
+                "method": "decoded_video_chunks",
+                "measured": True,
+                "frame_rate_mode": "cfr",
+                "boundary_resolution_seconds": 1 / 30,
+                "first_pts_seconds": 0,
+                "last_pts_seconds": 10 - 1 / 30,
+            },
+            "audio": {
+                "method": "completed_audio_chunks",
+                "measured": True,
+                "sample_rate_hz": 48000,
+            },
+        },
+    )
+
+    assert scope is not None
+    assert scope.schema_version == 2
+    assert scope.scope_kind == "partial"
+    assert scope.processed_duration_seconds == 8
+    assert scope.streams["video"].coverage_intervals == (
+        TemporalInterval(0, 10),
+    )
+    assert scope.streams["audio"].coverage_intervals == (
+        TemporalInterval(2, 10),
+    )

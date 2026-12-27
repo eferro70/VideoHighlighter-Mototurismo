@@ -350,6 +350,7 @@ def test_concurrent_connections_initialize_the_same_database(tmp_path):
         (4, "temporal_scope"),
         (5, "temporal_scope_v2"),
         (6, "coverage_evidence_history"),
+        (7, "snapshot_coverage_results"),
     ]
 
 

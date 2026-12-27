@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
+from modules.media.coverage_evidence import CoverageResult
 from modules.mototurismo.library.temporal_scope import TemporalScope
 
 
@@ -133,6 +134,8 @@ class AnalysisSnapshot:
     validation_error: str | None
     scope_kind: str = "unknown"
     temporal_scope: TemporalScope | None = None
+    coverage_run_id: str | None = None
+    coverage_result: CoverageResult | None = None
 
     def __post_init__(self) -> None:
         if self.scope_kind not in {"full", "partial", "unknown"}:
@@ -144,6 +147,14 @@ class AnalysisSnapshot:
             raise TypeError("full and partial scope_kind require a TemporalScope")
         elif self.temporal_scope.scope_kind != self.scope_kind:
             raise ValueError("scope_kind must match temporal_scope.scope_kind")
+
+        if (self.coverage_run_id is None) != (self.coverage_result is None):
+            raise ValueError("coverage_run_id and coverage_result must be provided together")
+        if self.coverage_run_id is not None:
+            if not isinstance(self.coverage_run_id, str) or not self.coverage_run_id.strip():
+                raise ValueError("coverage_run_id must be a non-empty string")
+            if not isinstance(self.coverage_result, CoverageResult):
+                raise TypeError("coverage_result must be a CoverageResult")
 
         object.__setattr__(self, "parameters", _freeze(self.parameters))
         object.__setattr__(self, "model_versions", _freeze(self.model_versions))
