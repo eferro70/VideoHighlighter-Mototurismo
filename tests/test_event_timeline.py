@@ -1,0 +1,159 @@
+import pytest
+
+from modules.media.event_timeline import (
+    EventObservation,
+    group_event_observations,
+)
+
+
+def obs(timestamp, state="present", *, event="fire", source="human"):
+    return EventObservation(
+        event_type=event,
+        timestamp_seconds=timestamp,
+        state=state,
+        source=source,
+    )
+
+
+def test_groups_sightings_across_occlusion_without_claiming_continuity():
+    observations = [
+        obs(0.0),
+        obs(0.5),
+        obs(1.0),
+        obs(1.5),
+        obs(2.0, "occluded"),
+        obs(2.5, "occluded"),
+        obs(3.0),
+    ]
+
+    candidates = group_event_observations(
+        observations, max_gap_seconds=2.0
+    )
+
+    assert len(candidates) == 1
+    candidate = candidates[0]
+    assert [item.timestamp_seconds for item in candidate.detections] == [
+        0.0, 0.5, 1.0, 1.5, 3.0
+    ]
+    assert candidate.gaps[-1].kind == "occluded"
+    assert [item.state for item in candidate.gaps[-1].observations] == [
+        "occluded", "occluded"
+    ]
+    assert candidate.first_seen_seconds == 0.0
+    assert candidate.last_seen_seconds == 3.0
+    assert candidate.span_seconds == 3.0
+    assert all(item.state != "present" for item in candidate.gaps[-1].observations)
+
+
+def test_groups_fire_reference_windows_across_unannotated_gap():
+    observations = [
+        *(obs(frame / 5) for frame in range(8)),
+        *(obs(frame / 5) for frame in (17, 18, 19)),
+    ]
+
+    candidates = group_event_observations(
+        observations, max_gap_seconds=2.0
+    )
+
+    assert len(candidates) == 1
+    candidate = candidates[0]
+    assert len(candidate.detections) == 11
+    assert candidate.first_seen_seconds == 0.0
+    assert candidate.last_seen_seconds == 3.6
+    assert candidate.gaps[-1].kind == "unobserved"
+    assert candidate.gaps[-1].start_seconds == 1.4
+    assert candidate.gaps[-1].end_seconds == 3.2
+    assert candidate.gaps[-1].observations == ()
+
+
+def test_explicit_absence_splits_candidates():
+    observations = [
+        obs(0.0),
+        obs(0.5, "absent"),
+        obs(1.0),
+    ]
+
+    candidates = group_event_observations(
+        observations, max_gap_seconds=2.0
+    )
+
+    assert len(candidates) == 2
+    assert [item.first_seen_seconds for item in candidates] == [0.0, 1.0]
+    assert candidates[0].observations == (observations[0], observations[1])
+
+
+def test_unknown_gap_is_retained_but_not_counted_as_detection():
+    observations = [
+        obs(1.0),
+        obs(1.5, "unknown"),
+        obs(2.0),
+    ]
+
+    candidate, = group_event_observations(
+        observations, max_gap_seconds=1.0
+    )
+
+    assert len(candidate.detections) == 2
+    assert candidate.gaps[0].kind == "unknown"
+    assert candidate.gaps[0].observations == (observations[1],)
+
+
+def test_long_gap_splits_candidates_even_when_marked_occluded():
+    observations = [
+        obs(0.0),
+        obs(1.0, "occluded"),
+        obs(5.0),
+    ]
+
+    candidates = group_event_observations(
+        observations, max_gap_seconds=2.0
+    )
+
+    assert len(candidates) == 2
+
+
+def test_groups_different_sources_and_event_types_independently():
+    observations = [
+        obs(0.0, source="detector_a"),
+        obs(0.5, source="detector_b"),
+        obs(1.0, event="smoke", source="detector_a"),
+    ]
+
+    candidates = group_event_observations(
+        observations, max_gap_seconds=2.0
+    )
+
+    assert {(item.event_type, item.source) for item in candidates} == {
+        ("fire", "detector_a"),
+        ("fire", "detector_b"),
+        ("smoke", "detector_a"),
+    }
+
+
+@pytest.mark.parametrize("max_gap", [-1, float("nan"), float("inf"), True])
+def test_rejects_invalid_max_gap(max_gap):
+    with pytest.raises((TypeError, ValueError)):
+        group_event_observations([], max_gap_seconds=max_gap)
+
+
+@pytest.mark.parametrize("state", ["maybe", "", None])
+def test_rejects_invalid_observation_state(state):
+    with pytest.raises(ValueError):
+        obs(0.0, state)
+
+
+def test_rejects_duplicate_timestamps_for_same_event_and_source():
+    with pytest.raises(ValueError, match="unique timestamps"):
+        group_event_observations(
+            [obs(1.0), obs(1.0)], max_gap_seconds=1.0
+        )
+
+
+def test_event_candidate_span_is_not_visible_duration():
+    candidate, = group_event_observations(
+        [obs(0.0), obs(3.0)], max_gap_seconds=3.0
+    )
+
+    assert candidate.span_seconds == 3.0
+    assert candidate.gaps[0].kind == "unobserved"
+    assert len(candidate.detections) == 2
