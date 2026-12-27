@@ -1,4 +1,5 @@
 from copy import deepcopy
+import json
 from pathlib import Path
 
 import pytest
@@ -225,3 +226,53 @@ def test_required_coverage_failure_marks_snapshot_failed(
     assert created[0].status == "failed"
     assert created[0].validation_state == "failed"
     assert asset["active_snapshot_id"] is None
+
+
+
+def test_snapshot_payload_preserves_event_observation_history_and_gaps(
+    connection, cache_data, video_file, tmp_path
+):
+    from modules.media.event_timeline import (
+        EventObservation,
+        group_event_observations,
+    )
+
+    observations = (
+        EventObservation("fire", 0.0, "present", "object_detector", 0.98),
+        EventObservation("fire", 0.5, "occluded", "human"),
+        EventObservation("fire", 1.0, "present", "object_detector", 0.91),
+        EventObservation("fire", 1.5, "unknown", "human"),
+        EventObservation("fire", 2.0, "present", "object_detector", 0.87),
+    )
+    candidates = group_event_observations(
+        observations, max_gap_seconds=2.0
+    )
+    event_timeline = {
+        "schema": "mototurismo-event-timeline/1",
+        "max_gap_seconds": 2.0,
+        "observations": [item.to_dict() for item in observations],
+        "candidates": [item.to_dict() for item in candidates],
+    }
+    cache_data["event_timeline"] = event_timeline
+
+    result = persist(
+        connection, FakeCache(cache_data), video_file, tmp_path
+    )
+
+    with Path(result.payload_path).open(encoding="utf-8") as source:
+        envelope = json.load(source)
+
+    restored_timeline = envelope["payload"]["event_timeline"]
+    assert restored_timeline == event_timeline
+    assert len(restored_timeline["observations"]) == 5
+    assert [
+        gap["kind"]
+        for gap in restored_timeline["candidates"][0]["gaps"]
+    ] == ["occluded", "unknown"]
+
+    active = AnalysisSnapshotRepository(connection).active_for_video(
+        result.video_id
+    )
+    assert active is not None
+    assert active.id == result.snapshot_id
+    assert active.status == "completed"
