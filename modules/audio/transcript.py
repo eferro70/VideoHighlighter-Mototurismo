@@ -292,7 +292,10 @@ def split_audio(video_file, chunk_length=600, should_cancel=None,
     # interfere with one another.
     video_dir = os.path.dirname(os.path.abspath(video_file))
     temp_dir = tempfile.mkdtemp(prefix=".transcript_chunks_", dir=video_dir)
-    out_pattern = os.path.join(temp_dir, "chunk_%03d.wav")
+    out_pattern = os.path.join(
+        temp_dir.replace("%", "%%"),
+        "chunk_%03d.wav",
+    )
     manifest_path = os.path.join(temp_dir, "segments.csv")
 
     cmd = [
