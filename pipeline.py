@@ -564,6 +564,42 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         video_duration = get_video_duration(video_path, log_fn=log)  # robust; avoids cv2 VFR 2× misread
         log(f"🎬 Video duration: {video_duration:.2f}s, FPS: {fps}, total frames: {total_frames}")
 
+        # Decode the source video independently of the analysis cache. A cache
+        # hit is not proof that this run decoded the video, and sparse detector
+        # samples cannot establish temporal coverage. PyAV supplies presentation
+        # timestamps; evidence is emitted only for completed decode chunks.
+        if coverage_evidence_callback is not None:
+            from modules.media.video_coverage import (
+                VideoCoverageDecodeError,
+                decode_video_coverage,
+            )
+
+            def report_video_coverage(evidence):
+                try:
+                    coverage_evidence_callback(video_path, evidence)
+                except Exception as exc:
+                    raise CoverageEvidenceCallbackError(
+                        f"Could not deliver video coverage evidence: {exc}"
+                    ) from exc
+
+            log("🔎 Verifying video stream coverage with presentation timestamps...")
+            try:
+                video_coverage = decode_video_coverage(
+                    video_path,
+                    on_chunk_completed=report_video_coverage,
+                    cancel_flag=cancel_flag,
+                )
+                log(
+                    f"✅ Video decode coverage: {video_coverage.frame_count} frames, "
+                    f"{video_coverage.evidence_count} completed interval(s), "
+                    f"{video_coverage.duration_seconds:.3f}s"
+                )
+            except VideoCoverageDecodeError as exc:
+                # Completed chunks already delivered remain durable. A decoder
+                # error leaves the unverified remainder uncovered; it must not
+                # be promoted to full coverage or fail otherwise useful analysis.
+                log(f"⚠️ Video coverage is partial/unknown: {exc}")
+
         check_cancellation(cancel_flag, log, "video info extraction")
 
         # --- Time Range Processing ---
