@@ -325,3 +325,33 @@ def persist_cached_analysis(
         reused_video_asset=reused,
         previous_fingerprint=previous_fingerprint,
     )
+
+
+class _InMemoryAnalysisCache:
+    """Minimal cache adapter for analysis already delivered by the pipeline."""
+
+    def __init__(self, analysis_data: Mapping[str, Any]):
+        self.analysis_data = analysis_data
+
+    def load(self, _video_path, params=None):
+        return self.analysis_data
+
+
+def persist_analysis_data(
+    connection,
+    analysis_data: Mapping[str, Any],
+    video_path: str | os.PathLike[str],
+    *,
+    payload_dir: str | os.PathLike[str],
+    **kwargs,
+) -> SnapshotResult:
+    """Persist completed in-memory pipeline output without re-reading its cache."""
+    if not isinstance(analysis_data, Mapping):
+        raise TypeError("analysis_data must be a mapping")
+    return persist_cached_analysis(
+        connection,
+        _InMemoryAnalysisCache(analysis_data),
+        video_path,
+        payload_dir=payload_dir,
+        **kwargs,
+    )
