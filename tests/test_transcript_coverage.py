@@ -143,3 +143,17 @@ def test_callback_is_optional_for_legacy_callers(monkeypatch, tmp_path):
     assert tc.get_transcript_segments(
         str(tmp_path / "video.mp4"), cleanup=False
     ) == []
+
+def test_legacy_split_result_does_not_claim_verified_coverage(monkeypatch, tmp_path):
+    _stub_transcriber(monkeypatch, tmp_path)
+    chunks = [str(tmp_path / "chunk_000.wav"), str(tmp_path / "chunk_001.wav")]
+    monkeypatch.setattr(tc, "split_audio", lambda *_args, **_kwargs: chunks)
+    evidence = []
+
+    assert tc.get_transcript_segments(
+        str(tmp_path / "video.mp4"),
+        cleanup=False,
+        on_chunk_completed=evidence.append,
+    ) == []
+    assert evidence == []
+

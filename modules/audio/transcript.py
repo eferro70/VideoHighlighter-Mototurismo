@@ -1,5 +1,6 @@
 import os
 import csv
+import inspect
 import math
 import whisper
 import torch
@@ -419,9 +420,42 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
     if progress_fn:
         progress_fn(3, 100, "Transcription", "Splitting audio...")
 
-    chunks, chunk_intervals = split_audio(
-        video_file, chunk_length=chunk_length, should_cancel=should_cancel,
-        return_timing=True)
+    # Older callers and test doubles may expose the pre-timing split_audio
+    # signature or return only a list of paths. Keep those integrations working,
+    # but never treat estimated offsets as verified coverage evidence.
+    try:
+        split_parameters = inspect.signature(split_audio).parameters.values()
+        accepts_timing = (
+            "return_timing" in inspect.signature(split_audio).parameters
+            or any(p.kind == inspect.Parameter.VAR_KEYWORD
+                   for p in split_parameters)
+        )
+    except (TypeError, ValueError):
+        accepts_timing = True
+
+    split_args = {
+        "chunk_length": chunk_length,
+        "should_cancel": should_cancel,
+    }
+    if accepts_timing:
+        split_result = split_audio(
+            video_file, **split_args, return_timing=True)
+    else:
+        split_result = split_audio(video_file, **split_args)
+
+    has_verified_chunk_timing = (
+        isinstance(split_result, tuple) and len(split_result) == 2
+    )
+    if has_verified_chunk_timing:
+        chunks, chunk_intervals = split_result
+    else:
+        chunks = split_result
+        # Legacy fallback preserves transcript timestamps only. It is not
+        # authoritative and therefore must never produce coverage evidence.
+        chunk_intervals = [
+            (idx * chunk_length, (idx + 1) * chunk_length)
+            for idx in range(len(chunks))
+        ]
     log_fn(f"Created {len(chunks)} chunks")
 
     CHUNKS_FROM, CHUNKS_TO = 5, 90
@@ -577,7 +611,7 @@ def get_transcript_segments(video_file, model_name="small", progress_fn=None, lo
 
             # A chunk proves audio processing even when it contains no speech.
             # Emit only after decoding, recovery, alignment and cleanup succeed.
-            if on_chunk_completed is not None:
+            if on_chunk_completed is not None and has_verified_chunk_timing:
                 chunk_start, chunk_end = chunk_intervals[idx]
                 on_chunk_completed({
                     "chunk_index": idx,
