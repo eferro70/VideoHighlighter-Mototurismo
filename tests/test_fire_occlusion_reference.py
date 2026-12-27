@@ -24,7 +24,7 @@ REFERENCE = {
                 4: "fire_visible",
                 5: "occluded_by_passing_vehicle",
                 6: "occluded_by_passing_vehicle",
-                7: "fire_visible",
+                7: "smoke_and_fire_visible",
                 8: "no_fire_or_smoke_visible",
             },
         },
@@ -35,13 +35,14 @@ REFERENCE = {
                 17: "fire_visible",
                 18: "fire_visible",
                 19: "fire_trace",
+                **{frame: "no_fire_or_smoke_visible" for frame in range(20, 26)},
             },
         },
     },
     # Frames 9-16 in the detailed sampling run were not individually
     # classified. Do not turn this unannotated gap into a negative or a
-    # continuous-fire claim. The coarse run independently confirms that
-    # frames 5-6 (2.0-2.5 s) were visually occluded by a passing vehicle.
+    # continuous-fire claim. The coarse run independently confirms visual
+    # occlusion at 2.0-2.5 s and smoke/fire visible again at 3.0 s.
     "detailed_unannotated_frames": list(range(9, 17)),
 }
 
@@ -71,6 +72,10 @@ def test_detailed_reference_keeps_both_visible_fire_windows_separate():
     assert second_window == [3.2, 3.4]
     assert isclose(_timestamp(19, fps), 3.6)
     assert observations[19] == "fire_trace"
+    assert all(
+        observations[frame] == "no_fire_or_smoke_visible"
+        for frame in range(20, 26)
+    )
 
 
 def test_coarse_reference_records_occlusion_as_occlusion_not_fire_absence():
@@ -81,7 +86,7 @@ def test_coarse_reference_records_occlusion_as_occlusion_not_fire_absence():
     assert observations[6] == "occluded_by_passing_vehicle"
     assert isclose(_timestamp(5, run["fps"]), 2.0)
     assert isclose(_timestamp(6, run["fps"]), 2.5)
-    assert observations[7] == "fire_visible"
+    assert observations[7] == "smoke_and_fire_visible"
     assert observations[8] == "no_fire_or_smoke_visible"
 
 
@@ -92,6 +97,6 @@ def test_unannotated_detailed_gap_is_not_interpolated_as_continuous_fire():
     assert REFERENCE["detailed_unannotated_frames"] == list(range(9, 17))
     assert all(frame not in observations for frame in range(9, 17))
     assert not any(
-        label == "fire_visible" for label in
-        (observations.get(frame) for frame in range(9, 17))
+        label in {"fire_visible", "fire_trace"}
+        for label in (observations.get(frame) for frame in range(9, 17))
     )
