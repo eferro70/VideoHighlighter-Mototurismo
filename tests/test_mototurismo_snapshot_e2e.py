@@ -290,7 +290,9 @@ def test_real_pipeline_cache_snapshot_survives_database_restart(
         video_reads.append(path)
         return SyntheticVideoCapture()
 
-    monkeypatch.setattr(pipeline.cv2, "VideoCapture", open_synthetic_video)
+    monkeypatch.setattr(
+        pipeline.cv2, "VideoCapture", open_synthetic_video, raising=False
+    )
     monkeypatch.setattr(
         pipeline, "get_video_duration", lambda _path, log_fn=print: duration
     )
