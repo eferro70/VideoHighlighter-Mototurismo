@@ -69,6 +69,26 @@ class EventObservation:
                 raise ValueError("confidence must be finite and between 0 and 1")
             object.__setattr__(self, "confidence", confidence)
 
+    def to_dict(self) -> dict:
+        return {
+            "event_type": self.event_type,
+            "timestamp_seconds": self.timestamp_seconds,
+            "state": self.state,
+            "source": self.source,
+            "confidence": self.confidence,
+        }
+
+    @classmethod
+    def from_dict(cls, value) -> "EventObservation":
+        if not isinstance(value, dict):
+            raise TypeError("observation must be an object")
+        expected = {
+            "event_type", "timestamp_seconds", "state", "source", "confidence"
+        }
+        if set(value) != expected:
+            raise ValueError("observation fields mismatch")
+        return cls(**value)
+
 
 @dataclass(frozen=True)
 class EventGap:
@@ -135,26 +155,6 @@ class EventCandidate:
             for item in self.observations
         ):
             raise ValueError("candidate observations must share event_type and source")
-
-    def to_dict(self) -> dict:
-        return {
-            "event_type": self.event_type,
-            "timestamp_seconds": self.timestamp_seconds,
-            "state": self.state,
-            "source": self.source,
-            "confidence": self.confidence,
-        }
-
-    @classmethod
-    def from_dict(cls, value) -> "EventObservation":
-        if not isinstance(value, dict):
-            raise TypeError("observation must be an object")
-        expected = {
-            "event_type", "timestamp_seconds", "state", "source", "confidence"
-        }
-        if set(value) != expected:
-            raise ValueError("observation fields mismatch")
-        return cls(**value)
 
     def to_dict(self) -> dict:
         return {
