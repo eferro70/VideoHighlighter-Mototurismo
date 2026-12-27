@@ -13,6 +13,7 @@ def deliver_analysis_callback(
     analysis_data,
     analysis_parameters,
     from_cache,
+    coverage_stream_metadata=None,
 ):
     """Deliver an independent copy of completed analysis to a callback.
 
@@ -35,6 +36,8 @@ def deliver_analysis_callback(
     callback_data = deepcopy(analysis_data)
     callback_data["cache_complete"] = True
     callback_data["analysis_parameters"] = analysis_parameters
+    if coverage_stream_metadata is not None:
+        callback_data["_coverage_stream_metadata"] = deepcopy(coverage_stream_metadata)
 
     try:
         callback(
