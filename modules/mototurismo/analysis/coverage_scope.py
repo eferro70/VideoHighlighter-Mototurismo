@@ -143,7 +143,7 @@ def build_temporal_scope(
 
     if not isinstance(stream_metadata, Mapping):
         raise TypeError("stream_metadata must be a mapping")
-    if set(stream_metadata) != set(by_stream):
+    if not set(by_stream).issubset(stream_metadata):
         raise ValueError("stream_metadata must describe every selected stream")
 
     stream_scopes = {}
