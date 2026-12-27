@@ -20,7 +20,7 @@ def _evidence(stream, start, end, producer):
         producer=producer,
         evidence_type=(
             "decoded_chunk"
-            if stream == "video" and producer == "video_decoder"
+            if producer in {"video_decoder", "audio_decoder"}
             else "completed_chunk"
         ),
         evidence_id=f"{producer}-{start}",
@@ -122,21 +122,7 @@ def test_temporal_scope_v2_does_not_treat_transcript_as_audio_decode():
         result,
         source_duration_seconds=10,
         requested=TemporalInterval(0, 10),
-        stream_metadata={
-            "video": {
-                "method": "decoded_video_chunks",
-                "measured": True,
-                "frame_rate_mode": "cfr",
-                "boundary_resolution_seconds": 1 / 30,
-                "first_pts_seconds": 0,
-                "last_pts_seconds": 10 - 1 / 30,
-            },
-            "audio": {
-                "method": "completed_audio_chunks",
-                "measured": True,
-                "sample_rate_hz": 48000,
-            },
-        },
+        stream_metadata=_video_metadata(),
     )
 
     assert scope is not None
@@ -279,7 +265,7 @@ def test_temporal_scope_includes_audio_only_with_dedicated_decode_evidence():
         stream_metadata=metadata,
         source_selection={
             "video": ("video_decoder", "decoded_chunk"),
-            "audio": ("audio_decoder", "completed_chunk"),
+            "audio": ("audio_decoder", "decoded_chunk"),
         },
     )
 
