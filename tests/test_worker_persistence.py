@@ -151,3 +151,60 @@ def test_worker_keeps_coverage_unknown_when_no_evidence_exists(tmp_path):
         assert snapshot.scope_kind == "unknown"
     finally:
         recorder.close()
+
+
+
+def test_worker_batch_snapshots_keep_video_evidence_isolated(tmp_path):
+    from pathlib import Path
+
+    database_path = tmp_path / "library.sqlite3"
+    first_video = tmp_path / "first.mp4"
+    second_video = tmp_path / "second.mp4"
+    first_video.write_bytes(b"first-video")
+    second_video.write_bytes(b"second-video")
+    recorder = CoverageEvidenceRecorder(
+        database_path=database_path,
+        run_id="worker-batch-run",
+    )
+    try:
+        for video_path, evidence_id in (
+            (first_video, "first-chunk"),
+            (second_video, "second-chunk"),
+        ):
+            recorder.callback(
+                video_path,
+                CoverageEvidence(
+                    stream="video",
+                    start_seconds=0.0,
+                    end_seconds=10.0,
+                    producer="video_decoder",
+                    evidence_type="decoded_chunk",
+                    evidence_id=evidence_id,
+                ),
+            )
+
+        results = []
+        for video_path in (first_video, second_video):
+            results.append(
+                persist_worker_analysis(
+                    recorder,
+                    video_path,
+                    _analysis_data(),
+                    {"sample_rate": 5},
+                    False,
+                )
+            )
+
+        repository = AnalysisSnapshotRepository(recorder.connection)
+        first_snapshot = repository.get(results[0].snapshot_id)
+        second_snapshot = repository.get(results[1].snapshot_id)
+        assert [
+            item.evidence_id for item in first_snapshot.coverage_result.evidence
+        ] == ["first-chunk"]
+        assert [
+            item.evidence_id for item in second_snapshot.coverage_result.evidence
+        ] == ["second-chunk"]
+        assert Path(results[0].payload_path).parent.parent == tmp_path / "snapshots"
+        assert Path(results[1].payload_path).parent.parent == tmp_path / "snapshots"
+    finally:
+        recorder.close()
