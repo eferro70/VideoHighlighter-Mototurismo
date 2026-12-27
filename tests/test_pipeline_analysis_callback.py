@@ -180,3 +180,73 @@ def test_pipeline_propagates_callback_error_at_outer_level(pipeline_tree):
         )
         for node in ast.walk(function)
     )
+
+
+def test_pipeline_collects_detector_observations_into_event_timeline(pipeline_tree):
+    function = get_run_highlighter(pipeline_tree)
+
+    observation_callbacks = [
+        node
+        for node in ast.walk(function)
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "report_object_event_observation"
+    ]
+    assert len(observation_callbacks) == 1
+    assert any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "append"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "event_observations"
+        for node in ast.walk(observation_callbacks[0])
+    )
+
+    detector_calls = [
+        node
+        for node in calls_named(function, "run_object_detection_single")
+        if any(
+            keyword.arg == "event_observation_callback"
+            for keyword in node.keywords
+        )
+    ]
+    assert len(detector_calls) == 1
+
+    timeline_calls = calls_named(function, "group_event_observations")
+    assert timeline_calls
+    assert any(
+        isinstance(node, ast.Subscript)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "analysis_data"
+        and isinstance(node.slice, ast.Constant)
+        and node.slice.value == "event_timeline"
+        for node in ast.walk(function)
+    )
+
+
+def test_pipeline_serializes_observations_and_consolidated_gaps(pipeline_tree):
+    function = get_run_highlighter(pipeline_tree)
+
+    timeline_assignments = [
+        node
+        for node in ast.walk(function)
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Subscript)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == "analysis_data"
+            and isinstance(target.slice, ast.Constant)
+            and target.slice.value == "event_timeline"
+            for target in node.targets
+        )
+    ]
+    assert len(timeline_assignments) >= 1
+
+    serialized_keys = {
+        key.value
+        for assignment in timeline_assignments
+        for node in ast.walk(assignment.value)
+        if isinstance(node, ast.Dict)
+        for key in node.keys
+        if isinstance(key, ast.Constant)
+    }
+    assert {"schema", "max_gap_seconds", "observations", "candidates"} <= serialized_keys
