@@ -68,7 +68,8 @@ def test_snapshot_persists_consolidated_result_and_run_reference(tmp_path):
         assert len(snapshot.coverage_result.evidence) == 2
         source = ("audio", "transcript", "completed_chunk")
         assert snapshot.coverage_result.coverage_by_source[source] == (
-            TemporalInterval(0, 10),
+            TemporalInterval(0, 5),
+            TemporalInterval(5, 10),
         )
         assert snapshot.coverage_result.gaps_by_source[source] == (
             TemporalInterval(10, 20),

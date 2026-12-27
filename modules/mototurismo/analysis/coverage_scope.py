@@ -74,7 +74,8 @@ def build_temporal_scope(
         raise ValueError("stream_metadata must describe every evidenced stream")
 
     stream_scopes = {}
-    for stream, raw_metadata in by_stream.items():
+    for stream, intervals_for_stream in by_stream.items():
+        raw_metadata = stream_metadata[stream]
         if not isinstance(raw_metadata, Mapping):
             raise TypeError(f"{stream} metadata must be a mapping")
         allowed = {
