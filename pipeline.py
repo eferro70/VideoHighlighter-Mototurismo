@@ -564,6 +564,8 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         video_duration = get_video_duration(video_path, log_fn=log)  # robust; avoids cv2 VFR 2× misread
         log(f"🎬 Video duration: {video_duration:.2f}s, FPS: {fps}, total frames: {total_frames}")
 
+        video_coverage = None
+
         # Decode the source video independently of the analysis cache. A cache
         # hit is not proof that this run decoded the video, and sparse detector
         # samples cannot establish temporal coverage. PyAV supplies presentation
@@ -1852,6 +1854,20 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                 analysis_data=analysis_data,
                 analysis_parameters=analysis_params,
                 from_cache=using_cache,
+                coverage_stream_metadata=(
+                    {
+                        "video": {
+                            "method": "sequential_pyav_pts_decode",
+                            "measured": True,
+                            "frame_rate_mode": "unknown",
+                            "boundary_resolution_seconds": video_coverage.time_base_seconds,
+                            "first_pts_seconds": video_coverage.first_pts_seconds,
+                            "last_pts_seconds": video_coverage.last_pts_seconds,
+                        }
+                    }
+                    if video_coverage is not None and video_coverage.evidence_count > 0
+                    else None
+                ),
             )
 
         # ========== AVOID: locate the person(s) to avoid ==========
