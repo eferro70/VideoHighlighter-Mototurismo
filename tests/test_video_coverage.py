@@ -61,11 +61,13 @@ def test_emits_pts_based_chunks_after_successful_decode(monkeypatch):
     assert summary.first_pts_seconds == pytest.approx(10.0)
     assert summary.last_pts_seconds == pytest.approx(12.4)
     assert summary.duration_seconds == pytest.approx(2.5)
-    assert [(item.start_seconds, item.end_seconds) for item in evidence] == [
-        (0.0, 1.0),
-        (1.0, 2.0),
-        (2.0, 2.5),
+    intervals = [
+        (item.start_seconds, item.end_seconds) for item in evidence
     ]
+    expected = [(0.0, 1.0), (1.0, 2.0), (2.0, 2.5)]
+    assert len(intervals) == len(expected)
+    for actual, wanted in zip(intervals, expected):
+        assert actual == pytest.approx(wanted)
     assert all(item.stream == "video" for item in evidence)
     assert container.closed
 
