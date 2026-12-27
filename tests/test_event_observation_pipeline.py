@@ -94,6 +94,10 @@ def test_event_timeline_round_trips_as_json_for_analysis_snapshot():
 
     assert restored == tuple(observations)
     assert len(restored_candidates) == 1
-    assert restored_candidates[0].gaps[0].kind == "unknown"
+    # The first interval has no intermediate observation; the next one is
+    # explicitly marked unknown and must survive the JSON round trip.
+    assert [gap.kind for gap in restored_candidates[0].gaps] == [
+        "unobserved", "unknown"
+    ]
     assert restored_candidates[0].detections[-1].confidence == 0.25
     assert decoded["candidates"][0]["span_seconds"] == 3.0
