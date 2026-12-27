@@ -285,14 +285,21 @@ def run_job(conn, job: dict, cancel_evt, pause_evt, preview_flag) -> None:
             from pipeline import run_highlighter
 
             paths = job["video_paths"]
-            output = run_highlighter(
-                paths if len(paths) > 1 else paths[0],
-                gui_config=job["config"],
-                log_fn=log_fn,
-                progress_fn=progress_fn,
-                cancel_flag=cancel_evt,
-                preview_fn=preview_fn,
-            )
+            from modules.mototurismo.analysis.coverage_recorder import CoverageEvidenceRecorder
+
+            coverage_recorder = CoverageEvidenceRecorder()
+            try:
+                output = run_highlighter(
+                    paths if len(paths) > 1 else paths[0],
+                    gui_config=job["config"],
+                    log_fn=log_fn,
+                    progress_fn=progress_fn,
+                    cancel_flag=cancel_evt,
+                    preview_fn=preview_fn,
+                    coverage_evidence_callback=coverage_recorder.callback,
+                )
+            finally:
+                coverage_recorder.close()
             if cancel_evt.is_set():
                 emit({"type": "cancelled"})
             else:

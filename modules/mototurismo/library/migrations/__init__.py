@@ -5,6 +5,7 @@ from modules.mototurismo.library.migrations import v0002_snapshot_integrity
 from modules.mototurismo.library.migrations import v0003_fingerprint_whitespace
 from modules.mototurismo.library.migrations import v0004_temporal_scope
 from modules.mototurismo.library.migrations import v0005_temporal_scope_v2
+from modules.mototurismo.library.migrations import v0006_coverage_evidence
 
 MIGRATIONS = (
     v0001_initial,
@@ -12,4 +13,5 @@ MIGRATIONS = (
     v0003_fingerprint_whitespace,
     v0004_temporal_scope,
     v0005_temporal_scope_v2,
+    v0006_coverage_evidence,
 )
