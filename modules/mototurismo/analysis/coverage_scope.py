@@ -55,13 +55,13 @@ def _select_sources(
 
     if source_selection is None:
         selected = {"video": video_sources[video_source]}
+        # Transcript/classifier evidence proves task execution, not generic
+        # audio-stream decoding. Reserve audio scope for a future sequential
+        # audio decoder producer with its own measured decode evidence.
+        audio_source = ("audio_decoder", "decoded_chunk")
         audio_sources = available.get("audio", {})
-        if len(audio_sources) > 1:
-            # Audio producers are task-specific too; don't merge transcripts,
-            # classifiers, or other distinct analyses into one audio stream.
-            return None
-        if audio_sources:
-            selected["audio"] = next(iter(audio_sources.values()))
+        if audio_source in audio_sources:
+            selected["audio"] = audio_sources[audio_source]
         return selected
 
     if not isinstance(source_selection, Mapping):
@@ -81,11 +81,14 @@ def _select_sources(
             raise ValueError(
                 "source_selection values must be (producer, evidence_type) tuples"
             )
-        if stream == "video" and source != video_source:
+        expected_source = (
+            video_source if stream == "video"
+            else ("audio_decoder", "decoded_chunk")
+        )
+        if source != expected_source:
             raise ValueError(
-                "TemporalScope video coverage must use "
-                "('video_decoder', 'decoded_chunk'); detector evidence is "
-                "task-specific and remains in CoverageResult"
+                f"TemporalScope {stream} coverage must use {expected_source!r}; "
+                "task-specific evidence remains in CoverageResult"
             )
         stream_sources = available.get(stream)
         if stream_sources is None or source not in stream_sources:
@@ -107,11 +110,10 @@ def build_temporal_scope(
     """Build a v2 scope only from one explicitly selected source per stream.
 
     Video scope is based exclusively on sequential decoder evidence. Motion,
-    object, and action inference evidence describes task-specific analysis and
-    is retained in CoverageResult, but cannot establish generic video-stream
-    availability. Audio scope may use one evidenced audio producer; multiple
-    distinct audio producers are ambiguous and return None rather than being
-    unioned into an inflated coverage claim.
+    object, action, and transcript evidence describes task-specific analysis
+    and is retained in CoverageResult, but cannot establish generic stream
+    availability. Audio scope is included only when a dedicated sequential
+    audio decoder has emitted measured decoded_chunk evidence.
 
     Audio-only evidence is intentionally insufficient: TemporalScope requires
     verified video coverage to establish the source presentation timebase.
