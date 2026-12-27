@@ -6,6 +6,7 @@ from tqdm import tqdm
 import queue
 import threading
 import traceback
+import math
 
 from modules.media.video_regions import FULL_FRAME, crop_frame_for_analysis, normalize_analysis_region
 
@@ -13,6 +14,53 @@ from modules.media.video_regions import FULL_FRAME, crop_frame_for_analysis, nor
 # energy. Encoders shimmer a few levels on a perfectly still shot; real
 # movement changes pixels by tens.
 MOTION_NOISE_FLOOR = 8.0
+
+
+class MotionCoverageCallbackError(Exception):
+    """A completed motion interval could not be delivered to its evidence sink."""
+
+
+def _report_motion_pair_coverage(
+    callback,
+    sample_timestamps,
+    current_frame_idx,
+    frame_skip,
+    time_offset_seconds=0.0,
+):
+    """Report only the measured interval between a successfully analysed pair."""
+    if callback is None:
+        return False
+    previous_frame_idx = current_frame_idx - frame_skip
+    start = sample_timestamps.get(previous_frame_idx)
+    end = sample_timestamps.get(current_frame_idx)
+    if start is None or end is None:
+        return False
+    try:
+        start, end, offset = float(start), float(end), float(time_offset_seconds)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if (
+        not math.isfinite(start) or not math.isfinite(end)
+        or not math.isfinite(offset) or start < 0 or end <= start or offset < 0
+    ):
+        return False
+    from modules.media.coverage_evidence import CoverageEvidence
+    evidence = CoverageEvidence(
+        stream="video",
+        start_seconds=offset + start,
+        end_seconds=offset + end,
+        producer="motion",
+        evidence_type="processed_frame_pair",
+        evidence_id=f"frames-{previous_frame_idx:09d}-{current_frame_idx:09d}",
+    )
+    try:
+        callback(evidence)
+    except Exception as exc:
+        raise MotionCoverageCallbackError(
+            f"Could not deliver motion evidence for frames "
+            f"{previous_frame_idx}-{current_frame_idx}: {exc}"
+        ) from exc
+    return True
 
 
 class FrameReadError(Exception):
@@ -40,7 +88,9 @@ def detect_scenes_motion_optimized(video_path,
                                cancel_flag=None,
                                progress_callback=None,
                                analysis_region=None,
-                               details=None):  # Added cancellation support
+                               details=None,
+                               coverage_evidence_callback=None,
+                               time_offset_seconds=0.0):  # Added cancellation support
     """
     Hybrid approach combining speed optimizations with accurate motion detection:
     - Fast GPU batching for initial processing
@@ -74,6 +124,10 @@ def detect_scenes_motion_optimized(video_path,
     # instead of a dead 0%. sampled_done is a monotonic counter of frames analysed.
     sampled_total = max(1, total_frames // frame_skip) if total_frames > 0 else 0
     sampled_done = 0
+    # Timestamps are captured by the same reader that supplies sampled frames.
+    sample_timestamps = {}
+    last_motion_evidence_frame_idx = -1
+    motion_coverage_evidence_count = 0
 
     def _report_progress():
         if not progress_callback:
@@ -145,6 +199,15 @@ def detect_scenes_motion_optimized(video_path,
                     break
                 
                 if frame_idx % frame_skip == 0:
+                    try:
+                        timestamp_ms = float(cap.get(cv2.CAP_PROP_POS_MSEC))
+                        sample_timestamps[frame_idx] = (
+                            timestamp_ms / 1000.0
+                            if math.isfinite(timestamp_ms) and timestamp_ms >= 0
+                            else None
+                        )
+                    except (TypeError, ValueError, OverflowError, cv2.error):
+                        sample_timestamps[frame_idx] = None
                     if picture is not None:
                         frame = picture.crop(frame)
                     frame = crop_frame_for_analysis(frame, analysis_region)
@@ -388,6 +451,13 @@ def detect_scenes_motion_optimized(video_path,
                                 break
                             all_motion_data.append((frame_idx, motion_level, current_scene_id))
                             motion_energy.append((frame_idx, energy))
+                            if frame_idx > last_motion_evidence_frame_idx:
+                                if _report_motion_pair_coverage(
+                                    coverage_evidence_callback, sample_timestamps,
+                                    frame_idx, frame_skip, time_offset_seconds,
+                                ):
+                                    motion_coverage_evidence_count += 1
+                                last_motion_evidence_frame_idx = frame_idx
                             if motion_level > 0:
                                 motion_events.append(frame_idx / fps)
                     
@@ -444,6 +514,13 @@ def detect_scenes_motion_optimized(video_path,
                         break
                     all_motion_data.append((frame_idx, motion_level, current_scene_id))
                     motion_energy.append((frame_idx, energy))
+                    if frame_idx > last_motion_evidence_frame_idx:
+                        if _report_motion_pair_coverage(
+                            coverage_evidence_callback, sample_timestamps,
+                            frame_idx, frame_skip, time_offset_seconds,
+                        ):
+                            motion_coverage_evidence_count += 1
+                        last_motion_evidence_frame_idx = frame_idx
                     if motion_level > 0:
                         motion_events.append(frame_idx / fps)
             
@@ -555,12 +632,16 @@ def detect_scenes_motion_optimized(video_path,
             if details is not None:
                 details["motion_curve"] = curve
                 details["motion_stops"] = motion_stops
+                details["motion_coverage_evidence_count"] = motion_coverage_evidence_count
 
         if debug and not (cancel_flag and cancel_flag.is_set()):
             print(f"Shots: {len(scenes)}, Motion events: {len(motion_events)}, Peaks: {len(motion_peaks)}")
         elif debug and cancel_flag and cancel_flag.is_set():
             print(f"Motion detection cancelled - partial results: Shots: {len(scenes)}, Motion events: {len(motion_events)}, Peaks: {len(motion_peaks)}")
 
+    except MotionCoverageCallbackError:
+        # Evidence persistence failures must not be downgraded to partial results.
+        raise
     except FrameReadError:
         # Not folded into the partial result below: that would be cached as a
         # full analysis of a video that was only read part of the way.

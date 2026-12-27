@@ -1030,6 +1030,14 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                 scenes, motion_events, motion_peaks = [], [], []
                 motion_details = {}
 
+                def report_motion_coverage(evidence):
+                    try:
+                        coverage_evidence_callback(video_path, evidence)
+                    except Exception as exc:
+                        raise CoverageEvidenceCallbackError(
+                            f"Could not deliver motion coverage evidence: {exc}"
+                        ) from exc
+
                 try:
                     check_cancellation(cancel_flag, log, "motion detection")
                     
@@ -1050,6 +1058,11 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                         device=motion_device,
                         cancel_flag=cancel_flag,
                         details=motion_details,
+                        coverage_evidence_callback=(
+                            report_motion_coverage
+                            if coverage_evidence_callback is not None else None
+                        ),
+                        time_offset_seconds=RANGE_START,
                     )
                     motion_curve = motion_details.get("motion_curve")
                     motion_stops = motion_details.get("motion_stops", [])
@@ -1066,9 +1079,14 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     else:
                         log(f"⚠️ Unexpected motion detection result format: {result}")
                         
-                except RuntimeError:
-                    return None
                 except Exception as e:
+                    from modules.segments.motion_scene_detect_optimized import (
+                        MotionCoverageCallbackError,
+                    )
+                    if isinstance(e, MotionCoverageCallbackError):
+                        raise CoverageEvidenceCallbackError(str(e)) from e
+                    if isinstance(e, RuntimeError):
+                        return None
                     log(f"❌ Motion detection failed: {e}")
                     import traceback
                     log(f"Full error: {traceback.format_exc()}")
