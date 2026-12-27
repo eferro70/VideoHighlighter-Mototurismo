@@ -558,7 +558,54 @@ def person_regions(boxes_per_frame: Sequence[Sequence[tuple]], width: int, heigh
 
 # ── the run ──────────────────────────────────────────────────────────────────
 
-def _read_frames(video_path: str, wanted: Iterable[int], on_frame) -> int:
+class ActionCoverageCallbackError(Exception):
+    """A completed action-inference window could not be persisted."""
+
+
+def _report_action_window_coverage(
+    callback, window_index, frame_indices, frame_timestamps,
+    time_offset_seconds=0.0,
+):
+    """Report the sampled temporal span only after a window was fully inferred."""
+    if callback is None or len(frame_indices) < 2:
+        return False
+    import math
+
+    values = [frame_timestamps.get(index) for index in frame_indices]
+    if any(value is None for value in values):
+        return False
+    try:
+        times = [float(value) for value in values]
+        offset = float(time_offset_seconds)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if (
+        not math.isfinite(offset) or offset < 0
+        or any(not math.isfinite(value) or value < 0 for value in times)
+        or any(right <= left for left, right in zip(times, times[1:]))
+    ):
+        return False
+
+    from modules.media.coverage_evidence import CoverageEvidence
+    evidence = CoverageEvidence(
+        stream="video",
+        start_seconds=offset + times[0],
+        end_seconds=offset + times[-1],
+        producer="actions",
+        evidence_type="inferred_action_window",
+        evidence_id=f"window-{int(window_index):09d}",
+    )
+    try:
+        callback(evidence)
+    except Exception as exc:
+        raise ActionCoverageCallbackError(
+            f"Could not deliver action coverage for window {window_index}: {exc}"
+        ) from exc
+    return True
+
+
+def _read_frames(video_path: str, wanted: Iterable[int], on_frame,
+                 timestamp_callback=None) -> int:
     """Decode front to back once and hand each wanted frame to ``on_frame``.
     Returns how many frames were read."""
     import cv2
@@ -576,6 +623,17 @@ def _read_frames(video_path: str, wanted: Iterable[int], on_frame) -> int:
             index += 1
             if not ok:
                 return index
+            if timestamp_callback is not None:
+                try:
+                    timestamp_ms = float(cap.get(cv2.CAP_PROP_POS_MSEC))
+                    timestamp = (
+                        timestamp_ms / 1000.0
+                        if np.isfinite(timestamp_ms) and timestamp_ms >= 0
+                        else None
+                    )
+                except (TypeError, ValueError, OverflowError, cv2.error):
+                    timestamp = None
+                timestamp_callback(target, timestamp)
             if on_frame(target, frame) is False:
                 return index
     finally:
@@ -591,7 +649,9 @@ def run_action_detection_siglip(video_path: str, *, head: Optional[ActionHead] =
                                 stride_s: float = STRIDE_S, preview_fn=None,
                                 annotated_output: Optional[str] = None,
                                 frames_per_window: Optional[int] = None,
-                                window_scores_out: Optional[list] = None):
+                                window_scores_out: Optional[list] = None,
+                                coverage_evidence_callback=None,
+                                time_offset_seconds: float = 0.0):
     """Timed action detections for ``video_path`` (see the module docstring).
 
     ``window_scores_out``: when a list, it also receives every window of the
@@ -708,6 +768,9 @@ def run_action_detection_siglip(video_path: str, *, head: Optional[ActionHead] =
     remaining = {w: len(set(frames)) for w, frames in enumerate(windows)}
     pending = {}            # frame -> (bgr, boxes) until its windows are done
     queue = []              # (part, window, region, [4 crops]) waiting for the encoder
+    frame_timestamps = {}
+    window_pending_inferences = {}
+    action_coverage_evidence_count = 0
     window_scores = [{} for _ in parts]  # per part: window -> (best per class, region per class)
     people = f"people: YOLOX on {device}" if detector is not None else "no person boxes"
     tuned = "" if _needs_shared_encoder(head) else f", the head's own {encoder.encoder_id}"
@@ -754,6 +817,14 @@ def run_action_detection_siglip(video_path: str, *, head: Optional[ActionHead] =
                     best[better] = s[better]
                     for i in np.flatnonzero(better):
                         where[i] = region
+                window_pending_inferences[w] -= 1
+                if window_pending_inferences[w] == 0:
+                    if _report_action_window_coverage(
+                        coverage_evidence_callback, w, windows[w],
+                        frame_timestamps, time_offset_seconds,
+                    ):
+                        nonlocal action_coverage_evidence_count
+                        action_coverage_evidence_count += 1
         queue.clear()
 
     import time
@@ -800,6 +871,7 @@ def run_action_detection_siglip(video_path: str, *, head: Optional[ActionHead] =
             if remaining[w] == 0:
                 frames = windows[w]
                 regions = person_regions([pending[f][1] for f in frames], width, height)
+                window_pending_inferences[w] = len(regions) * len(parts)
                 for p, (_, _, whole) in enumerate(parts):
                     if whole:
                         # Scored on the whole frame, drawn around the people.
@@ -829,7 +901,14 @@ def run_action_detection_siglip(video_path: str, *, head: Optional[ActionHead] =
         return True
 
     timing["start"] = started = _time.perf_counter()
-    frames_read = _read_frames(video_path, owner.keys(), on_frame)
+    frames_read = _read_frames(
+        video_path,
+        owner.keys(),
+        on_frame,
+        timestamp_callback=lambda index, timestamp: frame_timestamps.__setitem__(
+            index, timestamp
+        ),
+    )
     flush()
     elapsed = max(_time.perf_counter() - started, 1e-6)
 

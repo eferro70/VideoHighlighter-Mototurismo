@@ -1598,6 +1598,14 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                 # SigLIP2: a head the user trained when one is installed,
                 # otherwise actions by name (typed, or the Kinetics-700 list).
                 from modules.vision import action_siglip
+
+                def report_action_coverage(evidence):
+                    try:
+                        coverage_evidence_callback(video_path, evidence)
+                    except Exception as exc:
+                        raise CoverageEvidenceCallbackError(
+                            f"Could not deliver action coverage evidence: {exc}"
+                        ) from exc
                 all_action_detections, action_bboxes_cache = (
                     action_siglip.run_action_detection_siglip(
                         processed_video_path,
@@ -1609,6 +1617,11 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                         preview_fn=preview_fn,
                         annotated_output=action_annotated_path,
                         frames_per_window=int(gui_config.get("action_frames", 4) or 4),
+                        coverage_evidence_callback=(
+                            report_action_coverage
+                            if coverage_evidence_callback is not None else None
+                        ),
+                        time_offset_seconds=RANGE_START,
                     ))
 
                 check_cancellation(cancel_flag, log, "action recognition processing")
@@ -1710,6 +1723,9 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     log(f"✅ Action recognition: {len(action_detections)} action sequences selected (total duration: {total_duration:.1f}s)")
 
             except Exception as e:
+                from modules.vision.action_siglip import ActionCoverageCallbackError
+                if isinstance(e, ActionCoverageCallbackError):
+                    raise CoverageEvidenceCallbackError(str(e)) from e
                 log(f"⚠ Action recognition failed: {e}")
                 import traceback
                 log(f"Full error: {traceback.format_exc()}")
