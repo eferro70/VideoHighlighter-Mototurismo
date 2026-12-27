@@ -1,7 +1,8 @@
-"""Build verified TemporalScope v2 values from consolidated evidence."""
+"""Build verified TemporalScope v2 values from selected coverage evidence."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -32,14 +33,65 @@ def _intersect(
     return result
 
 
+def _select_sources(
+    coverage_result: CoverageResult,
+    source_selection: Mapping[str, tuple[str, str]] | None,
+) -> dict[str, tuple[TemporalInterval, ...]] | None:
+    """Select one evidence producer/type per stream without unioning producers."""
+    available: dict[str, dict[tuple[str, str], tuple[TemporalInterval, ...]]] = {}
+    for (stream, producer, evidence_type), intervals in (
+        coverage_result.coverage_by_source.items()
+    ):
+        available.setdefault(stream, {})[(producer, evidence_type)] = intervals
+
+    if source_selection is None:
+        selected = {}
+        for stream, sources in available.items():
+            if len(sources) != 1:
+                # Combining different analysis producers would overstate scope.
+                return None
+            selected[stream] = next(iter(sources.values()))
+        return selected
+
+    if not isinstance(source_selection, Mapping):
+        raise TypeError("source_selection must be a mapping")
+    if "video" not in source_selection:
+        raise ValueError("source_selection must select video evidence")
+
+    selected = {}
+    for stream, source in source_selection.items():
+        if stream not in {"audio", "video"}:
+            raise ValueError(f"unsupported stream in source_selection: {stream}")
+        if (
+            not isinstance(source, tuple)
+            or len(source) != 2
+            or any(not isinstance(value, str) or not value.strip() for value in source)
+        ):
+            raise ValueError(
+                "source_selection values must be (producer, evidence_type) tuples"
+            )
+        stream_sources = available.get(stream)
+        if stream_sources is None or source not in stream_sources:
+            raise ValueError(
+                f"selected source {source!r} has no {stream} coverage evidence"
+            )
+        selected[stream] = stream_sources[source]
+    return selected
+
+
 def build_temporal_scope(
     coverage_result: CoverageResult,
     *,
     source_duration_seconds: float,
     requested: TemporalInterval,
     stream_metadata: Mapping[str, Mapping[str, Any]],
+    source_selection: Mapping[str, tuple[str, str]] | None = None,
 ) -> TemporalScope | None:
-    """Build a v2 scope only when every represented stream has explicit metadata.
+    """Build a v2 scope only from one explicitly selected source per stream.
+
+    When source_selection is omitted, each evidenced stream must have exactly
+    one producer/evidence-type source. Multiple sources are ambiguous and
+    return None rather than being unioned into an inflated coverage claim.
 
     Audio-only evidence is intentionally insufficient: TemporalScope requires
     verified video coverage to establish the source presentation timebase.
@@ -48,33 +100,32 @@ def build_temporal_scope(
         raise TypeError("coverage_result must be a CoverageResult")
     if not isinstance(requested, TemporalInterval):
         raise TypeError("requested must be a TemporalInterval")
-    if coverage_result.requested is not None and coverage_result.requested != requested:
+    if (
+        coverage_result.requested is not None
+        and coverage_result.requested != requested
+    ):
         raise ValueError("requested interval must match the coverage result")
     if isinstance(source_duration_seconds, bool) or not isinstance(
         source_duration_seconds, (int, float)
     ):
         raise TypeError("source_duration_seconds must be a number")
     duration = float(source_duration_seconds)
-    if duration <= 0:
-        raise ValueError("source_duration_seconds must be positive")
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError("source_duration_seconds must be finite and positive")
     if requested.start_seconds < 0 or requested.end_seconds > duration:
         raise ValueError("requested interval must be within the source duration")
 
-    by_stream: dict[str, list[TemporalInterval]] = {}
-    for (stream, _producer, _evidence_type), intervals in (
-        coverage_result.coverage_by_source.items()
-    ):
-        by_stream.setdefault(stream, []).extend(intervals)
-
-    if "video" not in by_stream:
+    by_stream = _select_sources(coverage_result, source_selection)
+    if by_stream is None or "video" not in by_stream:
         return None
+
     if not isinstance(stream_metadata, Mapping):
         raise TypeError("stream_metadata must be a mapping")
     if set(stream_metadata) != set(by_stream):
-        raise ValueError("stream_metadata must describe every evidenced stream")
+        raise ValueError("stream_metadata must describe every selected stream")
 
     stream_scopes = {}
-    for stream, intervals_for_stream in by_stream.items():
+    for stream, source_intervals in by_stream.items():
         raw_metadata = stream_metadata[stream]
         if not isinstance(raw_metadata, Mapping):
             raise TypeError(f"{stream} metadata must be a mapping")
@@ -90,12 +141,14 @@ def build_temporal_scope(
         }
         extra = set(raw_metadata) - allowed
         if extra:
-            raise ValueError(f"unsupported {stream} metadata fields: {sorted(extra)}")
+            raise ValueError(
+                f"unsupported {stream} metadata fields: {sorted(extra)}"
+            )
         if raw_metadata.get("measured") is not True:
             return None
 
         clipped = []
-        for interval in by_stream[stream]:
+        for interval in source_intervals:
             start = max(interval.start_seconds, requested.start_seconds)
             end = min(interval.end_seconds, requested.end_seconds)
             if start < end:
