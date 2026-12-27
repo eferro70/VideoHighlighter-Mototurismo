@@ -2,7 +2,10 @@
 
 import json
 
+import numpy as np
 import pytest
+
+import object_recognition as object_recognition_module
 
 from modules.media.event_timeline import (
     EventObservation,
@@ -101,3 +104,74 @@ def test_event_timeline_round_trips_as_json_for_analysis_snapshot():
     ]
     assert restored_candidates[0].detections[-1].confidence == 0.25
     assert decoded["candidates"][0]["span_seconds"] == 3.0
+
+
+def test_single_detector_emits_observations_into_temporal_grouping(monkeypatch, tmp_path):
+    class FakeCapture:
+        def __init__(self, _path):
+            self.frames = [
+                np.full((2, 2, 3), index, dtype=np.uint8)
+                for index in range(3)
+            ]
+            self.index = -1
+
+        def isOpened(self):
+            return True
+
+        def get(self, prop):
+            if prop == object_recognition_module.cv2.CAP_PROP_FPS:
+                return 1.0
+            if prop == object_recognition_module.cv2.CAP_PROP_FRAME_COUNT:
+                return len(self.frames)
+            if prop == object_recognition_module.cv2.CAP_PROP_POS_MSEC:
+                return self.index * 1000.0
+            return 0
+
+        def read(self):
+            self.index += 1
+            if self.index >= len(self.frames):
+                return False, None
+            return True, self.frames[self.index]
+
+        def release(self):
+            pass
+
+    def fake_detect(frame, _model, _highlight_objects, _draw_boxes,
+                    confidence_threshold, device):
+        del confidence_threshold, device
+        frame_index = int(frame[0, 0, 0])
+        if frame_index in (0, 2):
+            return ["fire"], frame, [(0, 0, 2, 2, 0.9)]
+        return [], frame, []
+
+    monkeypatch.setattr(
+        object_recognition_module.cv2, "VideoCapture", FakeCapture
+    )
+    monkeypatch.setattr(
+        object_recognition_module, "detect_objects_in_frame", fake_detect
+    )
+
+    recorded = []
+    detections, _bboxes = object_recognition_module.run_object_detection_single(
+        "synthetic.mp4",
+        model=object(),
+        highlight_objects=["fire"],
+        frame_skip=1,
+        csv_output=str(tmp_path / "detections.csv"),
+        event_observation_callback=recorded.append,
+        time_offset_seconds=20.0,
+    )
+
+    assert detections == {0: ["fire"], 2: ["fire"]}
+    assert [(item.event_type, item.timestamp_seconds, item.state)
+            for item in recorded] == [
+        ("fire", 20.0, "present"),
+        ("fire", 22.0, "present"),
+    ]
+
+    candidates = group_event_observations(recorded, max_gap_seconds=3.0)
+    assert len(candidates) == 1
+    assert candidates[0].first_seen_seconds == 20.0
+    assert candidates[0].last_seen_seconds == 22.0
+    assert [gap.kind for gap in candidates[0].gaps] == ["unobserved"]
+    assert candidates[0].gaps[0].observations == ()
