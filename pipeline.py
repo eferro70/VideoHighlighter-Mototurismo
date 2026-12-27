@@ -1850,7 +1850,7 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         ):
             deliver_analysis_callback(
                 callback=analysis_callback,
-                video_path=processed_video_path,
+                video_path=original_video_path,
                 analysis_data=analysis_data,
                 analysis_parameters=analysis_params,
                 from_cache=using_cache,
@@ -1865,7 +1865,7 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                             "last_pts_seconds": video_coverage.last_pts_seconds,
                         }
                     }
-                    if video_coverage is not None and video_coverage.evidence_count > 0
+                    if (video_coverage is not None and video_coverage.evidence_count > 0 and not USE_TIME_RANGE)
                     else None
                 ),
             )
