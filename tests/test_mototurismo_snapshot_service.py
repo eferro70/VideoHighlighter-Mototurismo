@@ -238,11 +238,11 @@ def test_snapshot_payload_preserves_event_observation_history_and_gaps(
     )
 
     observations = (
-        EventObservation("fire", 0.0, "present", "object_detector", 0.98),
-        EventObservation("fire", 0.5, "occluded", "human"),
-        EventObservation("fire", 1.0, "present", "object_detector", 0.91),
-        EventObservation("fire", 1.5, "unknown", "human"),
-        EventObservation("fire", 2.0, "present", "object_detector", 0.87),
+        EventObservation("fire", 0.0, "present", "reviewer", 0.98),
+        EventObservation("fire", 0.5, "occluded", "reviewer"),
+        EventObservation("fire", 1.0, "present", "reviewer", 0.91),
+        EventObservation("fire", 1.5, "unknown", "reviewer"),
+        EventObservation("fire", 2.0, "present", "reviewer", 0.87),
     )
     candidates = group_event_observations(
         observations, max_gap_seconds=2.0
