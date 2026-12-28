@@ -142,3 +142,42 @@ def connect_database(
         connection.close()
         raise
     return connection
+
+
+def connect_database_readonly(
+    path: str | os.PathLike[str] | None = None, *, timeout: float = 5.0
+) -> sqlite3.Connection:
+    """Open an existing library database without allowing writes or migrations."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (numbers.Real, Decimal)):
+        raise ValueError("timeout must be a finite, non-negative number")
+    try:
+        timeout_seconds = float(timeout)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError(
+            "timeout must be a finite, non-negative number"
+        ) from exc
+    if not math.isfinite(timeout_seconds) or timeout_seconds < 0:
+        raise ValueError("timeout must be a finite, non-negative number")
+
+    target = database_path(path)
+    connection = sqlite3.connect(
+        f"{target.as_uri()}?mode=ro",
+        uri=True,
+        timeout=timeout_seconds,
+        isolation_level=None,
+    )
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA query_only = ON")
+        connection.execute(
+            f"PRAGMA busy_timeout = {int(timeout_seconds * 1000)}"
+        )
+        if connection.execute("PRAGMA query_only").fetchone()[0] != 1:
+            raise RuntimeError("SQLite query-only mode is unavailable")
+        if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+            raise RuntimeError("SQLite foreign key enforcement is unavailable")
+    except BaseException:
+        connection.close()
+        raise
+    return connection

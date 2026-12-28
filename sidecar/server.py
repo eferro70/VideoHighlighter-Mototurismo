@@ -20,6 +20,14 @@ sidecar (see packaging/).
 
 from __future__ import annotations
 
+from dataclasses import asdict
+
+from fastapi import HTTPException
+
+from modules.mototurismo.library.database import connect_database_readonly
+from modules.mototurismo.library.paths import database_path
+from modules.mototurismo.library.service import LibraryService
+
 import argparse
 import asyncio
 import multiprocessing as mp
@@ -629,6 +637,90 @@ async def start_combine(req: CombineRequest) -> dict:
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
 
+# ── Read-only Mototurismo library API ─────────────────────────────────────
+
+def _library_query(callback):
+    """Run a library query using a read-only connection."""
+    connection = connect_database_readonly(database_path())
+    try:
+        return callback(LibraryService(connection))
+    finally:
+        connection.close()
+
+
+def _library_snapshot_dict(snapshot) -> dict | None:
+    """Expose safe snapshot metadata without storage paths or checksums."""
+    if snapshot is None:
+        return None
+
+    return {
+        "id": snapshot.id,
+        "video_id": snapshot.video_id,
+        "parent_snapshot_id": snapshot.parent_snapshot_id,
+        "schema_version": snapshot.schema_version,
+        "pipeline_version": snapshot.pipeline_version,
+        "created_at": snapshot.created_at,
+        "completed_at": snapshot.completed_at,
+        "source_fingerprint": snapshot.source_fingerprint,
+        "analysis_key": snapshot.analysis_key,
+        "parameters": dict(snapshot.parameters),
+        "model_versions": dict(snapshot.model_versions),
+        "device": snapshot.device,
+        "coverage": dict(snapshot.coverage),
+        "status": snapshot.status,
+        "validation_state": snapshot.validation_state,
+        "scope_kind": snapshot.scope_kind,
+        "coverage_run_id": snapshot.coverage_run_id,
+    }
+
+
+@app.get("/library/trips")
+async def library_list_trips() -> dict:
+    trips = _library_query(lambda service: service.list_trips())
+    return {"trips": [asdict(trip) for trip in trips]}
+
+
+@app.get("/library/trips/{trip_id}")
+async def library_get_trip(trip_id: str) -> dict:
+    trip = _library_query(lambda service: service.get_trip(trip_id))
+    if trip is None:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"trip": asdict(trip)}
+
+
+@app.get("/library/trips/{trip_id}/videos")
+async def library_list_trip_videos(trip_id: str) -> dict:
+    def query(service):
+        if service.get_trip(trip_id) is None:
+            raise HTTPException(status_code=404, detail="Trip not found")
+        return service.list_trip_videos(trip_id)
+
+    videos = _library_query(query)
+    return {"videos": [asdict(video) for video in videos]}
+
+
+@app.get("/library/videos/unorganized")
+async def library_list_unorganized_videos() -> dict:
+    videos = _library_query(
+        lambda service: service.list_unorganized_videos()
+    )
+    return {"videos": [asdict(video) for video in videos]}
+
+
+@app.get("/library/videos/{video_id}")
+async def library_get_video(video_id: str) -> dict:
+    details = _library_query(
+        lambda service: service.get_video_details(video_id)
+    )
+    if details is None:
+        raise HTTPException(status_code=404, detail="Video not found")
+
+    return {
+        "video": asdict(details["video"]),
+        "analysis_status": details["analysis_status"],
+        "snapshot": _library_snapshot_dict(details["snapshot"]),
+        "analysis_payload": details["analysis_payload"],
+    }
 
 # ── Camera cards, script, music, and the auto pipeline ────────────────────
 # Card detection and script validation are cheap and synchronous, so they are

@@ -588,3 +588,53 @@ class AnalysisSnapshotRepository:
                 f"Cannot read snapshot payload: {snapshot.payload_ref}"
             ) from exc
         return "intact" if checksum == snapshot.content_checksum else "checksum_mismatch"
+
+    def read_active_payload(
+        self, video: VideoAsset
+    ) -> tuple[str, AnalysisSnapshot | None, Mapping[str, Any] | None]:
+        """Read the active snapshot payload without modifying library data."""
+        if not isinstance(video, VideoAsset):
+            raise TypeError("read_active_payload() requires a VideoAsset")
+
+        if video.active_snapshot_id is None:
+            return "not_analyzed", None, None
+
+        snapshot = self.get(video.active_snapshot_id)
+        if snapshot is None:
+            return "invalid", None, None
+
+        if snapshot.video_id != video.id:
+            return "invalid", snapshot, None
+
+        if snapshot.source_fingerprint != video.content_fingerprint:
+            return "invalid", snapshot, None
+
+        if snapshot.status != "completed" or snapshot.validation_state != "validated":
+            return "invalid", snapshot, None
+
+        try:
+            integrity = self.payload_integrity(snapshot.id)
+        except KeyError:
+            return "invalid", snapshot, None
+        except SnapshotError as exc:
+            if isinstance(exc.__cause__, OSError):
+                return "unavailable", snapshot, None
+            return "invalid", snapshot, None
+        except OSError:
+            return "unavailable", snapshot, None
+
+        if integrity == "missing":
+            return "unavailable", snapshot, None
+
+        if integrity == "checksum_mismatch":
+            return "invalid", snapshot, None
+
+        try:
+            payload = _read_payload(snapshot.payload_ref)
+            _validate_payload_envelope(snapshot, payload)
+        except SnapshotError as exc:
+            if isinstance(exc.__cause__, OSError):
+                return "unavailable", snapshot, None
+            return "invalid", snapshot, None
+
+        return "available", snapshot, payload

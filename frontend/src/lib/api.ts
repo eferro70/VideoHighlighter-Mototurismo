@@ -896,3 +896,109 @@ export function openEventSocket(onEvent: (e: RunEvent) => void): WebSocket {
   }
   return ws
 }
+
+// ── Read-only Mototurismo library API ────────────────────────────────────
+
+export interface LibraryTrip {
+  id: string
+  name: string
+  date_start: string | null
+  date_end: string | null
+  notes: string
+  created_at: string
+  updated_at: string
+}
+
+export interface LibraryVideo {
+  id: string
+  trip_id: string | null
+  original_path: string
+  display_name: string
+  duration: number | null
+  fps: number | null
+  width: number | null
+  height: number | null
+  file_size: number | null
+  mtime_ns: number | null
+  content_fingerprint: string | null
+  active_snapshot_id: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface LibrarySnapshot {
+  id: string
+  video_id: string
+  parent_snapshot_id: string | null
+  schema_version: string
+  pipeline_version: string
+  created_at: string
+  completed_at: string | null
+  source_fingerprint: string
+  analysis_key: string
+  parameters: Record<string, unknown>
+  model_versions: Record<string, unknown>
+  device: string | null
+  coverage: Record<string, unknown>
+  status: string
+  validation_state: string
+  scope_kind: string | null
+  coverage_run_id: string | null
+}
+
+export type LibraryAnalysisStatus =
+  | "not_analyzed"
+  | "available"
+  | "invalid"
+  | "unavailable"
+
+export interface LibraryVideoDetails {
+  video: LibraryVideo
+  analysis_status: LibraryAnalysisStatus
+  snapshot: LibrarySnapshot | null
+  analysis_payload: Record<string, unknown> | null
+}
+
+async function libraryGet<T>(path: string): Promise<T> {
+  const res = await fetch(`${SIDECAR_BASE}${path}`)
+
+  if (!res.ok) {
+    throw new Error(`library ${res.status}: ${path}`)
+  }
+
+  return res.json() as Promise<T>
+}
+
+export async function getLibraryTrips(): Promise<{
+  trips: LibraryTrip[]
+}> {
+  return libraryGet("/library/trips")
+}
+
+export async function getLibraryTrip(
+  tripId: string,
+): Promise<{ trip: LibraryTrip }> {
+  return libraryGet(`/library/trips/${encodeURIComponent(tripId)}`)
+}
+
+export async function getLibraryTripVideos(
+  tripId: string,
+): Promise<{ videos: LibraryVideo[] }> {
+  return libraryGet(
+    `/library/trips/${encodeURIComponent(tripId)}/videos`,
+  )
+}
+
+export async function getUnorganizedLibraryVideos(): Promise<{
+  videos: LibraryVideo[]
+}> {
+  return libraryGet("/library/videos/unorganized")
+}
+
+export async function getLibraryVideo(
+  videoId: string,
+): Promise<LibraryVideoDetails> {
+  return libraryGet(
+    `/library/videos/${encodeURIComponent(videoId)}`,
+  )
+}
