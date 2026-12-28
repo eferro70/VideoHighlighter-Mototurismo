@@ -230,8 +230,11 @@ export default function App() {
 
   // Label vocabularies depend on the detector/backend selection, same as Qt.
   useEffect(() => {
-    void getObjectLabels(cfg.yolo_type).then(setObjectLabels)
-  }, [cfg.yolo_type])
+    void getObjectLabels(
+      cfg.yolo_type,
+      cfg.yolo_custom_model_path,
+    ).then(setObjectLabels)
+  }, [cfg.yolo_type, cfg.yolo_custom_model_path])
 
   useEffect(() => {
     void getActionLabels().then(setActionLabels)

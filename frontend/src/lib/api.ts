@@ -363,11 +363,16 @@ export async function setFaceAvoid(
 }
 
 /** Object vocabulary; source depends on the configured detector type. */
-export async function getObjectLabels(yoloType = "standard"): Promise<string[]> {
+export async function getObjectLabels(
+  yoloType = "standard",
+  customModelPath = "",
+): Promise<string[]> {
   try {
-    const res = await fetch(
-      `${SIDECAR_BASE}/labels/objects?yolo_type=${encodeURIComponent(yoloType)}`,
-    )
+    const params = new URLSearchParams({
+      yolo_type: yoloType,
+      yolo_custom_model_path: customModelPath,
+    })
+    const res = await fetch(`${SIDECAR_BASE}/labels/objects?${params}`)
     return (await res.json()).labels ?? []
   } catch {
     return []

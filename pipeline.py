@@ -34,6 +34,19 @@ from modules.media import ffmpeg_tools
 CACHE_HIT_LOG = "ℹ️ Using cached {kind} detections"
 
 
+def _build_configured_object_detector(gui_config=None, **kwargs):
+    from modules.vision.detection_backend import build_object_detector
+
+    gui_config = gui_config or {}
+    auto_install_models = bool(
+        gui_config.get("auto_install_models", True)
+    )
+    return build_object_detector(
+        **kwargs,
+        auto_install=auto_install_models,
+    )
+
+
 class CoverageEvidenceCallbackError(Exception):
     """A caller could not persist a completed processing evidence item."""
 
@@ -1331,7 +1344,6 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         object_class_names = []
         try:
             check_cancellation(cancel_flag, log, "object detector loading")
-            from modules.vision.detection_backend import build_object_detector
 
             if "yolo_world" in yolo_type:
                 log("⚠️ Open-vocabulary detection is no longer part of this "
@@ -1352,10 +1364,11 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                         from modules.vision.detection_backend import load_class_names
                         object_class_names = load_class_names("yolo_objects_labels.json")
             if yolo_model is None:
-                yolo_model, object_class_names = build_object_detector(
+                yolo_model, object_class_names = _build_configured_object_detector(
+                    gui_config,
                     mode=object_mode, custom_model_xml=custom_model_path,
                     device="AUTO", default_prefer=prefer,
-                    log=log, auto_install=True,
+                    log=log,
                 )
             if yolo_model is None:
                 log("⚠️ Object detection unavailable — no usable model "

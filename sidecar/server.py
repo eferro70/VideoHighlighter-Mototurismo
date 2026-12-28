@@ -1437,15 +1437,31 @@ def _load_label_json(path: str) -> list[str]:
 
 
 @app.get("/labels/objects")
-async def get_object_labels(yolo_type: str = "standard") -> dict:
+async def get_object_labels(yolo_type: str = "standard",
+                            yolo_custom_model_path: str = "") -> dict:
     """Object vocabulary. Mirrors open_object_label_selector: the source depends
-    on the detector type (standard COCO vs custom keypoints vs both)."""
-    from modules.system.app_paths import custom_keypoint_names, data_file
+    on the detector type (standard COCO vs custom model vs both)."""
+    from modules.system.app_paths import (
+        custom_keypoint_names, data_file, object_model_names,
+    )
 
     try:
-        coco = _load_label_json(data_file("yolo_objects_labels.json"))
         if yolo_type == "custom":
-            return {"ok": True, "labels": custom_keypoint_names(), "source": "custom"}
+            try:
+                model_exists = bool(yolo_custom_model_path) and os.path.isfile(
+                    yolo_custom_model_path
+                )
+            except (OSError, TypeError, ValueError):
+                model_exists = False
+            if not model_exists:
+                return {"ok": True, "labels": [], "source": "custom"}
+            return {
+                "ok": True,
+                "labels": object_model_names(yolo_custom_model_path),
+                "source": "custom",
+            }
+
+        coco = _load_label_json(data_file("yolo_objects_labels.json"))
         if yolo_type == "mixed":
             return {"ok": True, "labels": custom_keypoint_names() + coco,
                     "source": "mixed"}
