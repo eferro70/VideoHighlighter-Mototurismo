@@ -47,6 +47,51 @@ function formatDuration(seconds: number | null): string {
     : `${minutes}min ${String(secs).padStart(2, "0")}s`
 }
 
+function formatFileSize(bytes: number | null): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return "Tamanho desconhecido"
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
+
+function VideoMetadata({ video }: { video: LibraryVideo }) {
+  const fields = [
+    ["Duração", formatDuration(video.duration)],
+    ["Resolução", video.width && video.height ? `${video.width} × ${video.height}` : "Desconhecida"],
+    ["Taxa de quadros", video.fps ? `${video.fps.toFixed(2)} fps` : "Desconhecida"],
+    ["Tamanho do arquivo", formatFileSize(video.file_size)],
+  ]
+  return (
+    <Card>
+      <CardHeader><CardTitle className="text-base">Informações do vídeo original</CardTitle></CardHeader>
+      <CardContent className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        {fields.map(([label, value]) => (
+          <div key={label} className="min-w-0">
+            <p className="text-xs text-muted-foreground">{label}</p>
+            <p className="mt-1 text-sm font-medium tabular-nums">{value}</p>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  )
+}
+
+function CoverageSummary({ coverage }: { coverage: Record<string, unknown> | null }) {
+  if (!coverage || Object.keys(coverage).length === 0) return null
+  return (
+    <Card>
+      <CardHeader><CardTitle className="text-base">Áreas cobertas pela análise</CardTitle></CardHeader>
+      <CardContent className="flex flex-wrap gap-2">
+        {Object.entries(coverage).map(([name, state]) => (
+          <span key={name} className="rounded-full border px-3 py-1 text-xs">
+            {name.replaceAll("_", " ")}: {String(state)}
+          </span>
+        ))}
+      </CardContent>
+    </Card>
+  )
+}
+
 function displayName(video: LibraryVideo): string {
   return video.display_name || video.original_path.split(/[\\/]/).pop() || video.id
 }
@@ -257,6 +302,8 @@ export function LibraryHome({ onOpenTools }: Props) {
               )}
             </CardContent>
           </Card>
+          <VideoMetadata video={selectedVideo.video} />
+          <CoverageSummary coverage={asRecord(selectedVideo.snapshot?.coverage)} />
           <TechnicalTimeline data={asRecord(analysisData)} duration={selectedVideo.video.duration} />
           <Card>
             <CardHeader><CardTitle className="text-base">Dados disponíveis da análise</CardTitle></CardHeader>
