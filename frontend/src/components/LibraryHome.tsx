@@ -275,7 +275,7 @@ export function LibraryHome({ onOpenTools }: Props) {
 
           <div className="grid gap-3 sm:grid-cols-3">
             <SummaryCard icon={<Map className="size-5" />} label="Viagens" value={trips.length} />
-            <SummaryCard icon={<Film className="size-5" />} label="Vídeos organizados" value={trips.reduce((total, trip) => total, 0) + " em viagens"} />
+            <SummaryCard icon={<Film className="size-5" />} label="Originais" value="Preservados" />
             <SummaryCard icon={<Inbox className="size-5" />} label="Não organizados" value={unorganized.length} />
           </div>
 
