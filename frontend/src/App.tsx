@@ -63,6 +63,7 @@ import {
   type RunEvent,
 } from "@/lib/api"
 import { VideoCard } from "@/components/VideoCard"
+import { LibraryHome } from "@/components/LibraryHome"
 import { SelectField } from "@/components/SelectField"
 import { Slider } from "@/components/ui/slider"
 import { TimeRange, DEFAULT_TIME_RANGE, type TimeRangeState } from "@/components/TimeRange"
@@ -93,6 +94,7 @@ type LogLine = { text: string; kind: "info" | "err" | "ok" }
 
 export default function App() {
   const { theme, toggle } = useTheme()
+  const [activeScreen, setActiveScreen] = useState<"library" | "tools">("library")
   const [videos, setVideos] = useState<string[]>([])
   const [output, setOutput] = useState("highlight.mp4")
   const [cfg, setCfg] = useState<HighlighterConfig>(DEFAULT_CONFIG)
@@ -555,6 +557,12 @@ export default function App() {
           <h1 className="text-sm font-semibold tracking-tight">
             Video Highlighter
           </h1>
+          <Button size="sm" variant={activeScreen === "library" ? "secondary" : "ghost"} onClick={() => setActiveScreen("library")}>
+            Biblioteca
+          </Button>
+          <Button size="sm" variant={activeScreen === "tools" ? "secondary" : "ghost"} onClick={() => setActiveScreen("tools")}>
+            Ferramentas
+          </Button>
           <span
             className="flex items-center gap-1.5 text-xs text-muted-foreground"
             title={online ? "The Python engine is reachable" : "The Python engine is not responding"}
@@ -576,6 +584,12 @@ export default function App() {
         </Button>
       </header>
 
+      {activeScreen === "library" ? (
+        <main className="min-h-0 flex-1 overflow-y-auto">
+          <LibraryHome onOpenTools={() => setActiveScreen("tools")} />
+        </main>
+      ) : (
+      <>
       {/* The only scrolling region. */}
       <main className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 p-5">
@@ -842,6 +856,8 @@ export default function App() {
         </div>
       </main>
 
+      </>
+      )}
       {/* Log dock: collapsible, and it only claims height when it has something
           to show. An empty panel holding 180px hostage is worse than no panel. */}
       {logOpen && log.length > 0 && (
