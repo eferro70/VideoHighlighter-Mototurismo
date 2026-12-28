@@ -320,7 +320,14 @@ export function LibraryHome({ onOpenTools }: Props) {
           <div className="grid gap-3 sm:grid-cols-3">
             <SummaryCard icon={<Map className="size-5" />} label="Viagens" value={trips.length} />
             <SummaryCard icon={<Film className="size-5" />} label="Originais" value="Preservados" />
-            <SummaryCard icon={<Inbox className="size-5" />} label="Não organizados" value={unorganized.length} />
+            <button
+              type="button"
+              className="text-left rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => document.getElementById("unorganized-videos")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              aria-label={`Ir para vídeos não organizados: ${unorganized.length}`}
+            >
+              <SummaryCard icon={<Inbox className="size-5" />} label="Não organizados · ver vídeos" value={unorganized.length} />
+            </button>
           </div>
 
           <section className="space-y-3">
@@ -355,7 +362,7 @@ export function LibraryHome({ onOpenTools }: Props) {
             )}
           </section>
 
-          <section className="space-y-3">
+          <section id="unorganized-videos" className="scroll-mt-5 space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-semibold">Não organizados</h3>
               <span className="text-xs text-muted-foreground">{filteredUnorganized.length} vídeos</span>
