@@ -57,6 +57,49 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null
 }
 
+function numericSeries(value: unknown): number[] {
+  return Array.isArray(value) ? value.filter((item): item is number => typeof item === "number" && Number.isFinite(item)) : []
+}
+
+function formatTime(seconds: number): string {
+  const safe = Math.max(0, seconds)
+  const minutes = Math.floor(safe / 60)
+  return `${String(minutes).padStart(2, "0")}:${(safe - minutes * 60).toFixed(1).padStart(4, "0")}`
+}
+
+function TechnicalTimeline({ data, duration }: { data: Record<string, unknown> | null; duration: number | null }) {
+  if (!data || !duration || duration <= 0) return null
+  const scenes = Array.isArray(data.scenes) ? data.scenes.map(asRecord).filter((item): item is Record<string, unknown> => item !== null) : []
+  const events = numericSeries(data.motion_events)
+  const peaks = numericSeries(data.motion_peaks)
+  const stops = numericSeries(data.motion_stops)
+  const position = (time: number) => Math.min(100, Math.max(0, time / duration * 100))
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Linha do tempo técnica</CardTitle>
+        <p className="text-xs text-muted-foreground">Cenas e sinais de movimento da análise automática. Não representam detecção de fogo ou fumaça.</p>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="flex justify-between text-xs tabular-nums text-muted-foreground"><span>00:00</span><span>{formatTime(duration)}</span></div>
+        <div className="relative h-12 overflow-hidden rounded-md border bg-muted/30" aria-label="Linha do tempo de cenas e movimento">
+          {scenes.map((scene, index) => {
+            const start = typeof scene.start === "number" ? scene.start : 0
+            const end = typeof scene.end === "number" ? scene.end : start
+            return <div key={index} className="absolute inset-y-0 border-r border-primary/50 bg-primary/15" style={{ left: `${position(start)}%`, width: `${Math.max(0, position(end) - position(start))}%` }} title={`Cena ${index + 1}: ${formatTime(start)}–${formatTime(end)}`} />
+          })}
+          {events.map((time, index) => <span key={index} className="absolute bottom-1 h-3 w-px bg-foreground/50" style={{ left: `${position(time)}%` }} title={`Movimento: ${formatTime(time)}`} />)}
+          {peaks.map((time, index) => <span key={`p${index}`} className="absolute top-1 h-3 w-1.5 -translate-x-1/2 rounded-sm bg-amber-500" style={{ left: `${position(time)}%` }} title={`Pico: ${formatTime(time)}`} />)}
+          {stops.map((time, index) => <span key={`s${index}`} className="absolute bottom-1 h-2 w-1 -translate-x-1/2 rounded-sm bg-sky-500" style={{ left: `${position(time)}%` }} title={`Parada: ${formatTime(time)}`} />)}
+        </div>
+        <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted-foreground">
+          <span>■ Cenas: {scenes.length}</span><span>│ Movimento: {events.length}</span><span className="text-amber-600">■ Picos: {peaks.length}</span><span className="text-sky-600">■ Paradas: {stops.length}</span>
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
 function AnalysisStatus({ status }: { status: LibraryVideoDetails["analysis_status"] }) {
   const labels = {
     not_analyzed: "Ainda não analisado",
@@ -214,6 +257,7 @@ export function LibraryHome({ onOpenTools }: Props) {
               )}
             </CardContent>
           </Card>
+          <TechnicalTimeline data={asRecord(analysisData)} duration={selectedVideo.video.duration} />
           <Card>
             <CardHeader><CardTitle className="text-base">Dados disponíveis da análise</CardTitle></CardHeader>
             <CardContent className="space-y-3">
