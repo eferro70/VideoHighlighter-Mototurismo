@@ -16,6 +16,14 @@ from modules.mototurismo.library.migrations import MIGRATIONS
 from modules.mototurismo.library.paths import database_path
 
 
+# Exact signature of the legacy v8 migration that created library_moments.
+# Its table is retained; the current v8 schema is layered alongside it.
+_LEGACY_EDITORIAL_MOMENTS_MIGRATION = (
+    "editorial_library_moments",
+    "fd1087aa582698b10ecf239d3f374b039ab6786197284ce0a3077e8b78cc3121",
+)
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -85,12 +93,22 @@ def migrate(connection: sqlite3.Connection) -> None:
         for migration in MIGRATIONS:
             expected = (migration.NAME, migration.checksum())
             if migration.VERSION in applied:
-                if applied[migration.VERSION] != expected:
-                    raise MigrationError(
-                        f"Applied migration {migration.VERSION} does not match "
-                        "the migration source"
-                    )
-                continue
+                recorded = applied[migration.VERSION]
+                if recorded == expected:
+                    continue
+                if (
+                    migration.VERSION == 8
+                    and recorded == _LEGACY_EDITORIAL_MOMENTS_MIGRATION
+                ):
+                    # The legacy editorial schema used v8 for library_moments.
+                    # Apply current review tables without rewriting the old
+                    # migration record or touching legacy editorial data.
+                    migration.upgrade(connection)
+                    continue
+                raise MigrationError(
+                    f"Applied migration {migration.VERSION} does not match "
+                    "the migration source"
+                )
 
             migration.upgrade(connection)
             connection.execute(

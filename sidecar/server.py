@@ -51,7 +51,7 @@ from modules.system import hf_mirror  # noqa: E402
 
 hf_mirror.apply()
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -62,6 +62,10 @@ from sidecar import worker
 
 @asynccontextmanager
 async def lifespan(_app: "FastAPI"):
+    # Apply and validate the library schema before readonly API connections
+    # begin serving requests. Close the writable migration connection at once.
+    with closing(connect_database()):
+        pass
     # Capture the serving event loop so worker threads can dispatch events even
     # before any WebSocket has connected.
     manager.loop = asyncio.get_running_loop()

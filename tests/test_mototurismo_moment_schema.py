@@ -4,6 +4,7 @@ import sqlite3
 import pytest
 
 from modules.mototurismo.library.database import connect_database
+from modules.mototurismo.library.migrations import MIGRATIONS
 from modules.mototurismo.library.moment_entities import (
     Moment,
     MomentVersion,
@@ -98,6 +99,119 @@ def test_migration_nine_is_applied_and_creates_evidence_details_schema(tmp_path)
             )
         }
         assert "details_json" in evidence_columns
+
+
+
+def _create_legacy_editorial_library_database(path):
+    connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute(
+        """
+        CREATE TABLE schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            checksum TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        )
+        """
+    )
+    for migration in MIGRATIONS[:7]:
+        migration.upgrade(connection)
+        connection.execute(
+            """
+            INSERT INTO schema_migrations(version, name, checksum, applied_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (migration.VERSION, migration.NAME, migration.checksum(), "legacy"),
+        )
+    connection.execute(
+        """
+        INSERT INTO video_assets(
+            id, original_path, display_name, created_at, updated_at
+        ) VALUES ('legacy-video', '/videos/legacy.mp4', 'legacy.mp4', 'old', 'old')
+        """
+    )
+    connection.execute(
+        """
+        CREATE TABLE library_moments (
+            id TEXT PRIMARY KEY,
+            video_id TEXT NOT NULL REFERENCES video_assets(id),
+            category TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT,
+            start_seconds REAL NOT NULL,
+            end_seconds REAL NOT NULL,
+            origin TEXT,
+            status TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO library_moments(
+            id, video_id, category, title, description, start_seconds,
+            end_seconds, origin, status, created_at, updated_at
+        ) VALUES (
+            'legacy-moment-1', 'legacy-video', 'paisagens', 'Mirante antigo',
+            'Registro legado', 12, 18, 'manual', 'approved', 'old', 'old'
+        )
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO schema_migrations(version, name, checksum, applied_at)
+        VALUES (8, 'editorial_library_moments',
+                'fd1087aa582698b10ecf239d3f374b039ab6786197284ce0a3077e8b78cc3121',
+                'legacy')
+        """
+    )
+    connection.commit()
+    connection.close()
+
+
+def test_legacy_editorial_moments_migration_is_preserved_and_extended(tmp_path):
+    path = tmp_path / "legacy-library.sqlite3"
+    _create_legacy_editorial_library_database(path)
+
+    with connect_database(path) as connection:
+        legacy = connection.execute(
+            """
+            SELECT id, video_id, category, title, description, start_seconds,
+                   end_seconds, origin, status, created_at, updated_at
+            FROM library_moments WHERE id = 'legacy-moment-1'
+            """
+        ).fetchone()
+        assert tuple(legacy) == (
+            "legacy-moment-1", "legacy-video", "paisagens", "Mirante antigo",
+            "Registro legado", 12.0, 18.0, "manual", "approved", "old", "old",
+        )
+
+        legacy_migration = connection.execute(
+            "SELECT name, checksum, applied_at FROM schema_migrations WHERE version = 8"
+        ).fetchone()
+        assert tuple(legacy_migration) == (
+            "editorial_library_moments",
+            "fd1087aa582698b10ecf239d3f374b039ab6786197284ce0a3077e8b78cc3121",
+            "legacy",
+        )
+
+        tables = {
+            row["name"] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        assert {
+            "library_moments", "moments", "moment_versions",
+            "moment_evidence", "moment_categories", "moment_revision_history",
+        } <= tables
+
+        latest = connection.execute(
+            "SELECT version, name FROM schema_migrations ORDER BY version DESC LIMIT 1"
+        ).fetchone()
+        assert tuple(latest) == (9, "moment_evidence_details")
 
 
 def test_moment_version_requires_completed_validated_snapshot(tmp_path):
