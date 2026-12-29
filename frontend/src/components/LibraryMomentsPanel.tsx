@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
-import { Archive, Check, Clock3, Edit, Play, Plus, RefreshCw, RotateCcw, X } from "lucide-react"
+import { Archive, Clock3, Edit, Play, Plus, RefreshCw, RotateCcw, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
