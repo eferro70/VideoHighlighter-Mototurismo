@@ -8,6 +8,7 @@ known video coverage are withheld for human/contextual handling.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Mapping, Sequence
 
 from modules.media.event_timeline import EventCandidate, EventObservation
