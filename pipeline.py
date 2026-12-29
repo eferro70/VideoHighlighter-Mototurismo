@@ -1846,7 +1846,12 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                 and (use_cache or analysis_callback is not None)
                 and not (cancel_flag and cancel_flag.is_set())):
             try:
-                keyword_segments_only = bool(SEARCH_KEYWORDS and USE_TRANSCRIPT)
+                # Rule-based event matching needs the complete transcript.
+                # Keyword-only cache filtering would silently hide phrases that
+                # are not also present in SEARCH_KEYWORDS.
+                keyword_segments_only = bool(
+                    SEARCH_KEYWORDS and USE_TRANSCRIPT and not TRANSCRIPT_EVENT_RULES
+                )
 
                 analysis_data = collect_analysis_data(
                     video_path=processed_video_path,
