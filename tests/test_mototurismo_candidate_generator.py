@@ -134,3 +134,59 @@ def test_rejects_invalid_category_mapping_values():
         generate_moment_proposals(
             _candidate(), temporal_scope=_scope(), category_map={"fire": [" "]}
         )
+
+
+
+def test_audio_context_enriches_existing_proposal_and_is_clipped_to_its_interval():
+    contextual = [
+        {
+            "event_type": "audio_peak",
+            "source": "audio_peak_detection",
+            "timestamp_seconds": 6.0,
+            "state": "unknown",
+            "confidence": None,
+            "contextual_only": True,
+            "signal": "audio_peak",
+        },
+        {
+            "event_type": "loudness_burst",
+            "source": "loudness_analysis",
+            "timestamp_seconds": 7.0,
+            "state": "unknown",
+            "confidence": None,
+            "contextual_only": True,
+            "context_start_seconds": 4.0,
+            "context_end_seconds": 10.0,
+        },
+    ]
+    result = generate_moment_proposals(
+        _candidate(), temporal_scope=_scope(),
+        category_map={"fire": "incidentes"},
+        contextual_evidence=contextual,
+    )
+
+    assert len(result.proposals) == 1
+    evidence = result.proposals[0].evidence
+    audio_peak = next(item for item in evidence if item["event_type"] == "audio_peak")
+    burst = next(item for item in evidence if item["event_type"] == "loudness_burst")
+    assert audio_peak["timestamp_seconds"] == 6.0
+    assert burst["overlap_start_seconds"] == 5.0
+    assert burst["overlap_end_seconds"] == 9.0
+    assert burst["timestamp_seconds"] == 7.0
+
+
+def test_audio_context_alone_does_not_create_moment_proposal():
+    result = generate_moment_proposals(
+        (), temporal_scope=_scope(), category_map={},
+        contextual_evidence=[{
+            "event_type": "loudness_burst",
+            "source": "loudness_analysis",
+            "timestamp_seconds": 7.0,
+            "state": "unknown",
+            "confidence": None,
+            "contextual_only": True,
+            "context_start_seconds": 6.0,
+            "context_end_seconds": 8.0,
+        }],
+    )
+    assert result.proposals == ()
