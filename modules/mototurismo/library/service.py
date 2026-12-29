@@ -7,7 +7,8 @@ from modules.mototurismo.library.entities import LibraryMoment, Trip, VideoAsset
 from modules.mototurismo.library.repositories.analysis_snapshots import (
     AnalysisSnapshotRepository,
 )
-from modules.mototurismo.library.repositories.moments import LibraryMomentRepository\nfrom modules.mototurismo.library.repositories.trips import TripRepository
+from modules.mototurismo.library.repositories.moments import LibraryMomentRepository
+from modules.mototurismo.library.repositories.trips import TripRepository
 from modules.mototurismo.library.repositories.video_assets import (
     VideoAssetRepository,
 )
@@ -20,7 +21,8 @@ class LibraryService:
         self.connection = connection
         self.trips = TripRepository(connection)
         self.videos = VideoAssetRepository(connection)
-        self.snapshots = AnalysisSnapshotRepository(connection)\n        self.moments = LibraryMomentRepository(connection)
+        self.snapshots = AnalysisSnapshotRepository(connection)
+        self.moments = LibraryMomentRepository(connection)
 
     def list_trips(self) -> list[Trip]:
         return self.trips.list()
