@@ -829,7 +829,11 @@ async def library_get_moment(moment_id: str) -> dict:
 async def library_revise_moment(
     moment_id: str, request: MomentRevisionRequest
 ) -> dict:
-    changes = request.dict(exclude_unset=True)
+    changes = (
+        request.model_dump(exclude_unset=True)
+        if hasattr(request, "model_dump")
+        else request.dict(exclude_unset=True)
+    )
     actor = changes.pop("actor", "user")
     return _mutate_moment(
         moment_id, lambda service: service.revise(moment_id, actor=actor, **changes)
