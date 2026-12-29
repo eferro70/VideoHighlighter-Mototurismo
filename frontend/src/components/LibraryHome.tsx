@@ -146,6 +146,75 @@ function TechnicalTimeline({ data, duration }: { data: Record<string, unknown> |
   )
 }
 
+function countItems(value: unknown): number | null {
+  return Array.isArray(value) ? value.length : null
+}
+
+function AnalysisSummary({ data }: { data: Record<string, unknown> | null }) {
+  if (!data) return null
+  const timeline = asRecord(data.event_timeline)
+  const transcript = asRecord(data.transcript)
+  const audio = asRecord(data.audio)
+  const cards = [
+    { label: "Cenas identificadas", value: countItems(data.scenes) },
+    { label: "Segmentos de transcrição", value: countItems(transcript?.segments) },
+    { label: "Observações temporais", value: countItems(timeline?.observations) },
+    { label: "Candidatos a eventos", value: countItems(timeline?.candidates) },
+    { label: "Ações reconhecidas", value: countItems(data.actions) },
+    { label: "Objetos reconhecidos", value: countItems(data.objects) },
+  ].filter((item): item is { label: string; value: number } => item.value !== null)
+  const scenes = Array.isArray(data.scenes)
+    ? data.scenes.map(asRecord).filter((item): item is Record<string, unknown> => item !== null)
+    : []
+  const waveform = countItems(audio?.waveform)
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Resumo do que a análise encontrou</CardTitle>
+        <p className="text-xs text-muted-foreground">
+          Contagens dos dados efetivamente registrados. Zero significa que essa análise não produziu registros nessa seção; não prova que o acontecimento não ocorreu.
+        </p>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {cards.length > 0 ? (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {cards.map((item) => (
+              <div key={item.label} className="rounded-md border p-3">
+                <p className="text-xs text-muted-foreground">{item.label}</p>
+                <p className="mt-1 text-2xl font-semibold tabular-nums">{item.value}</p>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">A análise não contém contagens reconhecíveis para exibir.</p>
+        )}
+        {waveform !== null && (
+          <p className="text-sm text-muted-foreground">Forma de onda de áudio: {waveform.toLocaleString("pt-BR")} amostras.</p>
+        )}
+        {scenes.length > 0 && (
+          <div className="space-y-2">
+            <h4 className="text-sm font-medium">Trechos de cena</h4>
+            <ol className="space-y-1">
+              {scenes.map((scene, index) => {
+                const start = typeof scene.start === "number" ? scene.start : null
+                const end = typeof scene.end === "number" ? scene.end : null
+                return (
+                  <li key={index} className="flex justify-between gap-3 rounded bg-muted/40 px-3 py-2 text-sm">
+                    <span>Cena {index + 1}</span>
+                    <span className="tabular-nums text-muted-foreground">
+                      {start === null || end === null ? "Tempo indisponível" : `${formatTime(start)} – ${formatTime(end)}`}
+                    </span>
+                  </li>
+                )
+              })}
+            </ol>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
 function AnalysisStatus({ status }: { status: LibraryVideoDetails["analysis_status"] }) {
   const labels = {
     not_analyzed: "Ainda não analisado",
@@ -317,28 +386,34 @@ export function LibraryHome({ onOpenTools }: Props) {
           </Card>
           <VideoMetadata video={selectedVideo.video} />
           <CoverageSummary coverage={asRecord(selectedVideo.snapshot?.coverage)} />
-          <TechnicalTimeline data={asRecord(analysisData)} duration={selectedVideo.video.duration} />
-          <Card>
-            <CardHeader><CardTitle className="text-base">Dados disponíveis da análise</CardTitle></CardHeader>
-            <CardContent className="space-y-3">
-              {selectedVideo.analysis_status !== "available" ? (
-                <p className="text-sm text-muted-foreground">
-                  Não há dados de análise íntegros disponíveis para este vídeo.
-                </p>
-              ) : analysisSections.length === 0 ? (
-                <p className="text-sm text-muted-foreground">A análise está disponível, mas não contém seções para exibir.</p>
-              ) : (
-                analysisSections.map(([key, value]) => (
-                  <details key={key} className="rounded-md border p-3">
-                    <summary className="cursor-pointer text-sm font-medium">{key.replaceAll("_", " ")}</summary>
-                    <pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/50 p-3 text-xs">
-                      {JSON.stringify(value, null, 2)}
-                    </pre>
-                  </details>
-                ))
-              )}
-            </CardContent>
-          </Card>
+          {selectedVideo.analysis_status === "available" ? (
+            <>
+              <AnalysisSummary data={asRecord(analysisData)} />
+              <TechnicalTimeline data={asRecord(analysisData)} duration={selectedVideo.video.duration} />
+              <details className="rounded-lg border p-4">
+                <summary className="cursor-pointer text-sm font-medium">Dados técnicos completos (avançado)</summary>
+                <div className="mt-3 space-y-3">
+                  {analysisSections.map(([key, value]) => (
+                    <details key={key} className="rounded-md border p-3">
+                      <summary className="cursor-pointer text-sm font-medium">{key.replaceAll("_", " ")}</summary>
+                      <pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/50 p-3 text-xs">
+                        {JSON.stringify(value, null, 2)}
+                      </pre>
+                    </details>
+                  ))}
+                </div>
+              </details>
+            </>
+          ) : (
+            <Card>
+              <CardHeader><CardTitle className="text-base">Análise do vídeo</CardTitle></CardHeader>
+              <CardContent className="text-sm text-muted-foreground">
+                {selectedVideo.analysis_status === "not_analyzed"
+                  ? "Este vídeo ainda não possui análise registrada."
+                  : "Os dados da análise não estão disponíveis ou não passaram pela validação."}
+              </CardContent>
+            </Card>
+          )}
         </section>
       ) : selectedTrip ? (
         <section className="space-y-4">
