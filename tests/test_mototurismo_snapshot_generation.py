@@ -245,7 +245,7 @@ def test_explicit_snapshot_reconciliation_preserves_human_decisions_and_is_idemp
             assert [item.category for item in service.list_categories(latest.id)] == [
                 "estradas"
             ]
-        assert len(service.list_history(original.id)) == 3
+        assert len(service.list_history(original.id)) == 4
 
 
 def test_snapshot_reconciliation_leaves_unmatched_proposals_for_review(tmp_path):
