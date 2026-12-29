@@ -17,7 +17,7 @@ def _scope(end=30.0):
         requested=TemporalInterval(0.0, end),
         processed_duration_seconds=end,
         streams={"video": TemporalStreamScope(
-            coverage_intervals=(TemporalInterval(0.0, end),), method="measured"
+            coverage_intervals=(TemporalInterval(0.0, end),), method="measured", measured=True
         )},
     )
 
@@ -88,7 +88,7 @@ def test_withholds_observations_outside_video_coverage():
         processed_duration_seconds=10.0,
         streams={"video": TemporalStreamScope(
             coverage_intervals=(TemporalInterval(0.0, 2.0),
-                                TemporalInterval(8.0, 16.0)), method="measured"
+                                TemporalInterval(8.0, 16.0)), method="measured", measured=True
         )},
     )
     result = generate_moment_proposals(
