@@ -1006,33 +1006,6 @@ export async function getLibraryVideo(
 
 // ── Mototurismo library and human moment review ──────────────────────────
 
-export interface LibraryTrip {
-  id: string
-  name: string
-  date_start: string | null
-  date_end: string | null
-  notes: string
-  created_at: string
-  updated_at: string
-}
-
-export interface LibraryVideo {
-  id: string
-  trip_id: string | null
-  original_path: string
-  display_name: string
-  duration: number | null
-  fps: number | null
-  width: number | null
-  height: number | null
-  file_size: number | null
-  mtime_ns: number | null
-  content_fingerprint: string | null
-  active_snapshot_id: string | null
-  created_at: string
-  updated_at: string
-}
-
 export interface LibraryMomentVersion {
   id: string
   moment_id: string
@@ -1109,18 +1082,6 @@ async function libraryRequest<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(typeof detail === "string" ? detail : `Library request failed (${response.status})`)
   }
   return payload as T
-}
-
-export async function getLibraryTrips(): Promise<{ trips: LibraryTrip[] }> {
-  return libraryRequest("/library/trips")
-}
-
-export async function getLibraryUnorganizedVideos(): Promise<{ videos: LibraryVideo[] }> {
-  return libraryRequest("/library/videos/unorganized")
-}
-
-export async function getLibraryTripVideos(tripId: string): Promise<{ videos: LibraryVideo[] }> {
-  return libraryRequest(`/library/trips/${encodeURIComponent(tripId)}/videos`)
 }
 
 export async function getVideoMoments(videoId: string): Promise<{ moments: LibraryMoment[] }> {
