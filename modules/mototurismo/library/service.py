@@ -31,6 +31,9 @@ class LibraryService:
     def list_trip_videos(self, trip_id: str) -> list[VideoAsset]:
         return self.videos.list_for_trip(trip_id)
 
+    def list_all_videos(self) -> list[VideoAsset]:
+        return self.videos.list_all()
+
     def list_unorganized_videos(self) -> list[VideoAsset]:
         return self.videos.list_unorganized()
 
