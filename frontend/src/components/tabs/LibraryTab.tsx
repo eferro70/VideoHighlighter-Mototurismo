@@ -24,7 +24,7 @@ import {
   approveMoment,
   getLibraryTripVideos,
   getLibraryTrips,
-  getLibraryUnorganizedVideos,
+  getUnorganizedLibraryVideos,
   getMoment,
   getVideoMoments,
   rejectMoment,
@@ -101,7 +101,7 @@ export function LibraryTab() {
     let alive = true
     setLoading(true)
     const request = source === "unorganized"
-      ? getLibraryUnorganizedVideos()
+      ? getUnorganizedLibraryVideos()
       : getLibraryTripVideos(source.slice(5))
     void request
       .then((result) => {
