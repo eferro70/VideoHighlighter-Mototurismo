@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import {
+  getAllLibraryVideos,
   getLibraryTripVideos,
   getLibraryTrips,
   getLibraryVideo,
@@ -164,6 +165,7 @@ function AnalysisStatus({ status }: { status: LibraryVideoDetails["analysis_stat
 export function LibraryHome({ onOpenTools }: Props) {
   const [trips, setTrips] = useState<LibraryTrip[]>([])
   const [unorganized, setUnorganized] = useState<LibraryVideo[]>([])
+  const [allVideos, setAllVideos] = useState<LibraryVideo[]>([])
   const [tripVideos, setTripVideos] = useState<LibraryVideo[]>([])
   const [selectedTrip, setSelectedTrip] = useState<LibraryTrip | null>(null)
   const [selectedVideo, setSelectedVideo] = useState<LibraryVideoDetails | null>(null)
@@ -176,12 +178,14 @@ export function LibraryHome({ onOpenTools }: Props) {
     setLoading(true)
     setError("")
     try {
-      const [tripResult, unorganizedResult] = await Promise.all([
+      const [tripResult, unorganizedResult, videoResult] = await Promise.all([
         getLibraryTrips(),
         getUnorganizedLibraryVideos(),
+        getAllLibraryVideos(),
       ])
       setTrips(tripResult.trips)
       setUnorganized(unorganizedResult.videos)
+      setAllVideos(videoResult.videos)
     } catch (err) {
       setError(err instanceof Error ? err.message : "Não foi possível carregar a biblioteca.")
     } finally {
@@ -201,6 +205,20 @@ export function LibraryHome({ onOpenTools }: Props) {
         .some((value) => value?.toLocaleLowerCase("pt-BR").includes(normalized)),
     )
   }, [query, trips])
+
+  const filteredAllVideos = useMemo(() => {
+    const normalized = query.trim().toLocaleLowerCase("pt-BR")
+    if (!normalized) return []
+    return allVideos.filter((video) =>
+      [displayName(video), video.original_path]
+        .some((value) => value.toLocaleLowerCase("pt-BR").includes(normalized)),
+    )
+  }, [allVideos, query])
+
+  const tripNames = useMemo(
+    () => new Map(trips.map((trip) => [trip.id, trip.name])),
+    [trips],
+  )
 
   const filteredUnorganized = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase("pt-BR")
@@ -364,6 +382,31 @@ export function LibraryHome({ onOpenTools }: Props) {
             />
           </div>
 
+          {query.trim() && (
+            <section className="space-y-3" aria-live="polite">
+              <div className="flex items-center justify-between">
+                <h3 className="text-lg font-semibold">Resultados em todos os vídeos</h3>
+                <span className="text-xs text-muted-foreground">{filteredAllVideos.length} encontrados</span>
+              </div>
+              {filteredAllVideos.length === 0 ? (
+                <p className="rounded-lg border border-dashed p-5 text-center text-sm text-muted-foreground">
+                  Nenhum vídeo corresponde à busca.
+                </p>
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {filteredAllVideos.map((video) => (
+                    <VideoRow
+                      key={video.id}
+                      video={video}
+                      context={video.trip_id ? tripNames.get(video.trip_id) ?? "Viagem associada" : "Não organizado"}
+                      onClick={() => void openVideo(video)}
+                    />
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
           <div className="grid gap-3 sm:grid-cols-3">
             <SummaryCard icon={<Map className="size-5" />} label="Viagens" value={trips.length} />
             <SummaryCard icon={<Film className="size-5" />} label="Originais" value="Preservados" />
@@ -449,7 +492,7 @@ function SummaryCard({ icon, label, value }: { icon: React.ReactNode; label: str
   )
 }
 
-function VideoRow({ video, onClick }: { video: LibraryVideo; onClick: () => void }) {
+function VideoRow({ video, onClick, context }: { video: LibraryVideo; onClick: () => void; context?: string }) {
   return (
     <button type="button" onClick={onClick} className="text-left">
       <Card className="transition-colors hover:border-primary/50">
@@ -462,6 +505,7 @@ function VideoRow({ video, onClick }: { video: LibraryVideo; onClick: () => void
             <p className="mt-1 text-xs text-muted-foreground">
               {formatDuration(video.duration)} · {video.width && video.height ? `${video.width}×${video.height}` : "Resolução desconhecida"}
             </p>
+            {context && <p className="mt-1 truncate text-xs text-muted-foreground">{context}</p>}
           </div>
           <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
         </CardContent>
