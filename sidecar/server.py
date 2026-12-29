@@ -24,9 +24,10 @@ from dataclasses import asdict
 
 from fastapi import HTTPException
 
-from modules.mototurismo.library.database import connect_database_readonly
+from modules.mototurismo.library.database import connect_database, connect_database_readonly
 from modules.mototurismo.library.paths import database_path
 from modules.mototurismo.library.service import LibraryService
+from modules.mototurismo.moments.service import MomentService
 
 import argparse
 import asyncio
@@ -75,6 +76,22 @@ async def lifespan(_app: "FastAPI"):
 
 
 app = FastAPI(title="VideoHighlighter Sidecar", version="1.0.0", lifespan=lifespan)
+
+
+class MomentRevisionRequest(BaseModel):
+    """Human edits applied as a new immutable moment version."""
+
+    actor: str = "user"
+    start_seconds: float | None = None
+    end_seconds: float | None = None
+    title: str | None = None
+    categories: list[dict[str, str]] | None = None
+
+
+class MomentReviewRequest(BaseModel):
+    """Actor recorded for an explicit human review decision."""
+
+    actor: str = "user"
 
 # The frontend is served from a Tauri custom scheme / localhost dev server; allow
 # any origin since we only ever bind to loopback.
@@ -721,6 +738,130 @@ async def library_get_video(video_id: str) -> dict:
         "snapshot": _library_snapshot_dict(details["snapshot"]),
         "analysis_payload": details["analysis_payload"],
     }
+
+
+# ── Mototurismo moment review API ─────────────────────────────────────────
+
+def _library_mutation(callback):
+    """Run a moment mutation with the migrated, writable library connection."""
+    connection = connect_database(database_path())
+    try:
+        return callback(MomentService(connection))
+    finally:
+        connection.close()
+
+
+def _moment_dict(service: MomentService, moment, *, include_history: bool = False) -> dict:
+    """Serialize a moment and its current review material without storage paths."""
+    version = service.get_current_version(moment.id)
+    result = asdict(moment)
+    if version is None:
+        result.update({"current_version": None, "categories": [], "evidence": []})
+    else:
+        result.update({
+            "current_version": asdict(version),
+            "categories": [asdict(item) for item in service.list_categories(version.id)],
+            "evidence": [
+                {**asdict(item), "details": item.details}
+                for item in service.list_evidence(version.id)
+            ],
+        })
+        for item in result["evidence"]:
+            item.pop("details_json", None)
+    if include_history:
+        result["history"] = [asdict(item) for item in service.list_history(moment.id)]
+        result["versions"] = [asdict(item) for item in service.list_versions(moment.id)]
+    return result
+
+
+def _mutate_moment(moment_id: str, operation):
+    def mutate(service: MomentService):
+        if service.get(moment_id) is None:
+            raise HTTPException(status_code=404, detail="Moment not found")
+        try:
+            moment = operation(service)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"moment": _moment_dict(service, moment, include_history=True)}
+
+    return _library_mutation(mutate)
+
+
+@app.get("/library/videos/{video_id}/moments")
+async def library_list_video_moments(
+    video_id: str, review_status: str | None = None
+) -> dict:
+    def query(service):
+        if service.connection.execute(
+            "SELECT 1 FROM video_assets WHERE id = ?", (video_id,)
+        ).fetchone() is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        moments = service.list_for_video(video_id, review_status=review_status)
+        return {"moments": [_moment_dict(service, item) for item in moments]}
+
+    try:
+        return _library_mutation_read(query)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _library_mutation_read(callback):
+    """Run a read query that needs MomentService on a read-only connection."""
+    connection = connect_database_readonly(database_path())
+    try:
+        return callback(MomentService(connection))
+    finally:
+        connection.close()
+
+
+@app.get("/library/moments/{moment_id}")
+async def library_get_moment(moment_id: str) -> dict:
+    def query(service):
+        moment = service.get(moment_id)
+        if moment is None:
+            raise HTTPException(status_code=404, detail="Moment not found")
+        return {"moment": _moment_dict(service, moment, include_history=True)}
+
+    return _library_mutation_read(query)
+
+
+@app.patch("/library/moments/{moment_id}")
+async def library_revise_moment(
+    moment_id: str, request: MomentRevisionRequest
+) -> dict:
+    changes = request.dict(exclude_unset=True)
+    actor = changes.pop("actor", "user")
+    return _mutate_moment(
+        moment_id, lambda service: service.revise(moment_id, actor=actor, **changes)
+    )
+
+
+@app.post("/library/moments/{moment_id}/approve")
+async def library_approve_moment(
+    moment_id: str, request: MomentReviewRequest
+) -> dict:
+    return _mutate_moment(
+        moment_id, lambda service: service.approve(moment_id, actor=request.actor)
+    )
+
+
+@app.post("/library/moments/{moment_id}/reject")
+async def library_reject_moment(
+    moment_id: str, request: MomentReviewRequest
+) -> dict:
+    return _mutate_moment(
+        moment_id, lambda service: service.reject(moment_id, actor=request.actor)
+    )
+
+
+@app.post("/library/moments/{moment_id}/reopen")
+async def library_reopen_moment(
+    moment_id: str, request: MomentReviewRequest
+) -> dict:
+    return _mutate_moment(
+        moment_id, lambda service: service.reopen(moment_id, actor=request.actor)
+    )
+
 
 # ── Camera cards, script, music, and the auto pipeline ────────────────────
 # Card detection and script validation are cheap and synchronous, so they are
