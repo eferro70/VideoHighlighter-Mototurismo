@@ -989,6 +989,12 @@ export async function getLibraryTripVideos(
   )
 }
 
+export async function getAllLibraryVideos(): Promise<{
+  videos: LibraryVideo[]
+}> {
+  return libraryGet("/library/videos")
+}
+
 export async function getUnorganizedLibraryVideos(): Promise<{
   videos: LibraryVideo[]
 }> {
