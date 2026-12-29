@@ -125,6 +125,9 @@ def _create_legacy_editorial_library_database(path, tmp_path):
             """,
             (migration.VERSION, migration.NAME, migration.checksum(), "legacy"),
         )
+    # Repository helpers own their transactions; finish the legacy schema
+    # setup before creating the video and its validated analysis snapshot.
+    connection.commit()
     video, snapshot = _active_snapshot(connection, tmp_path)
     connection.execute(
         """
@@ -181,7 +184,7 @@ def test_legacy_editorial_moments_migration_is_preserved_and_extended(tmp_path):
             """
         ).fetchone()
         assert tuple(legacy) == (
-            "legacy-moment-1", "legacy-video", "paisagens", "Mirante antigo",
+            "legacy-moment-1", video.id, "paisagens", "Mirante antigo",
             "Registro legado", 12.0, 18.0, "manual", "approved", "old", "old",
         )
 
