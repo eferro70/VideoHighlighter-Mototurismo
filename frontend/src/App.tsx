@@ -75,6 +75,7 @@ import { setPreview } from "@/lib/api"
 import { AutoTab } from "@/components/tabs/AutoTab"
 import { ReelTab } from "@/components/tabs/ReelTab"
 import { TimelineTab } from "@/components/tabs/TimelineTab"
+import { LibraryTab } from "@/components/tabs/LibraryTab"
 import { BasicTab } from "@/components/tabs/BasicTab"
 import { TranscriptTab } from "@/components/tabs/TranscriptTab"
 import { AdvancedTab } from "@/components/tabs/AdvancedTab"
@@ -745,6 +746,7 @@ export default function App() {
           <TabsTrigger value="auto">Auto</TabsTrigger>
           <TabsTrigger value="reel">Reel</TabsTrigger>
           <TabsTrigger value="timeline">Timeline</TabsTrigger>
+          <TabsTrigger value="library">Biblioteca</TabsTrigger>
           <TabsTrigger value="download">Download</TabsTrigger>
           <TabsTrigger value="basic">Basic</TabsTrigger>
           <TabsTrigger value="transcript">Transcript</TabsTrigger>
@@ -769,6 +771,9 @@ export default function App() {
             onCancel={() => void onCancel()}
             suggestedRoot={lastRoot}
           />
+        </TabsContent>
+        <TabsContent value="library" className="mt-4">
+          <LibraryTab />
         </TabsContent>
         <TabsContent value="timeline" className="mt-4">
           <TimelineTab
