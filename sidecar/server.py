@@ -772,7 +772,7 @@ async def library_stream_video(video_id: str, request: Request):
 
     if range_header:
         import re
-        match = re.fullmatch(r"bytes=(\\d*)-(\\d*)", range_header.strip())
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
         if not match or (not match.group(1) and not match.group(2)) or file_size == 0:
             raise HTTPException(status_code=416, detail="Invalid byte range",
                                 headers={"Content-Range": f"bytes */{file_size}"})
