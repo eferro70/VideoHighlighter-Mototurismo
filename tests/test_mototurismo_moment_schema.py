@@ -280,6 +280,44 @@ def test_legacy_editorial_moments_migration_is_preserved_and_extended(tmp_path):
         assert connection.execute("SELECT COUNT(*) FROM legacy_moment_imports").fetchone()[0] == 1
 
 
+def test_legacy_v8_record_does_not_replay_existing_review_schema(tmp_path):
+    path = tmp_path / "legacy-v8-with-review-schema.sqlite3"
+    video, snapshot = _create_legacy_editorial_library_database(path, tmp_path)
+
+    # Simulate the production upgrade state: the legacy v8 history row is
+    # retained, while the current v8 review tables and v9 are already present.
+    connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
+    MIGRATIONS[7].upgrade(connection)
+    migration_nine = MIGRATIONS[8]
+    connection.execute(
+        """
+        INSERT INTO schema_migrations(version, name, checksum, applied_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        (9, migration_nine.NAME, migration_nine.checksum(), "legacy-v9"),
+    )
+    connection.commit()
+    connection.close()
+
+    with connect_database(path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM library_moments"
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM moments"
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM moment_versions"
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM legacy_moment_imports"
+        ).fetchone()[0] == 1
+        assert tuple(connection.execute(
+            "SELECT version, name FROM schema_migrations ORDER BY version DESC LIMIT 1"
+        ).fetchone()) == (10, "import_legacy_library_moments")
+
+
 def test_moment_version_requires_completed_validated_snapshot(tmp_path):
     with connect_database(tmp_path / "library.sqlite3") as connection:
         video, snapshot = _active_snapshot(connection, tmp_path)
