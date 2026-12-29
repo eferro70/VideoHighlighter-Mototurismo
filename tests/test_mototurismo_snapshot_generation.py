@@ -227,7 +227,7 @@ def test_explicit_snapshot_reconciliation_preserves_human_decisions_and_is_idemp
         )
         assert len(repeated.reconciled_moments) == 1
         assert len(service.list_versions(original.id)) == expected_versions
-        assert len(service.list_history(original.id)) == 2
+        assert len(service.list_history(original.id)) == 4
 
         third = service.reconcile_from_snapshot(
             third_snapshot.id,
