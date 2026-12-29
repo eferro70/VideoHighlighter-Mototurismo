@@ -353,6 +353,7 @@ def test_concurrent_connections_initialize_the_same_database(tmp_path):
         (7, "snapshot_coverage_results"),
         (8, "moment_candidates"),
         (9, "moment_evidence_details"),
+        (10, "import_legacy_library_moments"),
     ]
 
 
