@@ -436,6 +436,19 @@ class MomentRepository:
             if snapshot is None:
                 raise ValueError("snapshot must be completed and validated for the moment video")
 
+            # A moment may receive at most one reconciliation version per snapshot.
+            # This makes retries safe without inferring any cross-snapshot identity.
+            already_reconciled = self.connection.execute(
+                """
+                SELECT 1 FROM moment_versions
+                WHERE moment_id = ? AND snapshot_id = ?
+                LIMIT 1
+                """,
+                (moment_id, snapshot_id),
+            ).fetchone()
+            if already_reconciled is not None:
+                return moment
+
             previous_categories = self.list_categories(previous.id)
             previous_evidence = self.list_evidence(previous.id)
             # A prior human category edit remains authoritative across later
