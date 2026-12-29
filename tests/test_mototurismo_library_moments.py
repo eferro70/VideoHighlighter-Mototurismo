@@ -179,3 +179,54 @@ def test_api_returns_404_for_missing_video_moment_list(api_library_db):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(server.library_list_video_moments("missing"))
     assert exc.value.status_code == 404
+
+
+def test_api_streams_original_video_with_byte_range(api_library_db, tmp_path):
+    video = api_library_db
+    original = tmp_path / "original.mp4"
+    original.write_bytes(b"0123456789")
+    with connect_database(server.database_path()) as connection:
+        connection.execute(
+            "UPDATE video_assets SET original_path = ? WHERE id = ?",
+            (str(original), video.id),
+        )
+
+    from starlette.requests import Request
+
+    request = Request({
+        "type": "http",
+        "method": "GET",
+        "path": f"/library/videos/{video.id}/stream",
+        "headers": [(b"range", b"bytes=2-5")],
+        "query_string": b"",
+        "server": ("testserver", 80),
+        "client": ("testclient", 50000),
+        "scheme": "http",
+    })
+    response = asyncio.run(server.library_stream_video(video.id, request))
+
+    async def read_body():
+        return b"".join([chunk async for chunk in response.body_iterator])
+
+    assert response.status_code == 206
+    assert response.headers["content-range"] == "bytes 2-5/10"
+    assert response.headers["accept-ranges"] == "bytes"
+    assert asyncio.run(read_body()) == b"2345"
+
+
+def test_api_stream_returns_404_for_missing_original(api_library_db):
+    from starlette.requests import Request
+
+    request = Request({
+        "type": "http",
+        "method": "GET",
+        "path": f"/library/videos/{api_library_db.id}/stream",
+        "headers": [],
+        "query_string": b"",
+        "server": ("testserver", 80),
+        "client": ("testclient", 50000),
+        "scheme": "http",
+    })
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server.library_stream_video(api_library_db.id, request))
+    assert exc.value.status_code == 404

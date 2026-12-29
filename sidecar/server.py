@@ -22,7 +22,8 @@ from __future__ import annotations
 
 from dataclasses import asdict
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
+from fastapi.responses import StreamingResponse
 
 from modules.mototurismo.library.database import (
     connect_database,
@@ -746,6 +747,69 @@ async def library_create_moment(video_id: str, req: LibraryMomentRequest) -> dic
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     finally:
         connection.close()
+
+
+@app.get("/library/videos/{video_id}/stream")
+async def library_stream_video(video_id: str, request: Request):
+    """Stream only the original file registered for this library video.
+
+    Supports HTTP byte ranges so the browser can seek without copying or
+    modifying the source file. The client never supplies a filesystem path.
+    """
+    video = _library_query(lambda service: service.videos.get(video_id))
+    if video is None:
+        raise HTTPException(status_code=404, detail="Video not found")
+
+    path = os.path.realpath(video.original_path)
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Original video file not found")
+
+    file_size = os.path.getsize(path)
+    range_header = request.headers.get("range")
+    start, end = 0, file_size - 1
+    status_code = 200
+    headers = {"Accept-Ranges": "bytes", "Content-Length": str(file_size)}
+
+    if range_header:
+        import re
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+        if not match or (not match.group(1) and not match.group(2)) or file_size == 0:
+            raise HTTPException(status_code=416, detail="Invalid byte range",
+                                headers={"Content-Range": f"bytes */{file_size}"})
+        first, last = match.groups()
+        if first:
+            start = int(first)
+            end = min(int(last), file_size - 1) if last else file_size - 1
+        else:
+            suffix = int(last)
+            if suffix <= 0:
+                raise HTTPException(status_code=416, detail="Invalid byte range",
+                                    headers={"Content-Range": f"bytes */{file_size}"})
+            start = max(0, file_size - suffix)
+        if start >= file_size or end < start:
+            raise HTTPException(status_code=416, detail="Range not satisfiable",
+                                headers={"Content-Range": f"bytes */{file_size}"})
+        status_code = 206
+        headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+        headers["Content-Length"] = str(end - start + 1)
+
+    def stream_file():
+        remaining = end - start + 1
+        with open(path, "rb") as source:
+            source.seek(start)
+            while remaining > 0:
+                chunk = source.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(
+        stream_file(),
+        status_code=status_code,
+        media_type="video/mp4",
+        headers=headers,
+    )
 
 
 @app.get("/library/videos/{video_id}/moments")
