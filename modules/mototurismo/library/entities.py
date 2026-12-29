@@ -171,3 +171,20 @@ class SnapshotValidation:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "coverage", _freeze(self.coverage))
+
+
+@dataclass(frozen=True)
+class LibraryMoment:
+    """Editorial selection anchored to a time interval in an original video."""
+
+    id: str
+    video_id: str
+    category: str
+    title: str | None
+    description: str | None
+    start_seconds: float
+    end_seconds: float
+    origin: str
+    status: str
+    created_at: str
+    updated_at: str

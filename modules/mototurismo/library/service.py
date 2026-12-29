@@ -3,10 +3,11 @@
 import sqlite3
 from typing import Any
 
-from modules.mototurismo.library.entities import Trip, VideoAsset
+from modules.mototurismo.library.entities import LibraryMoment, Trip, VideoAsset
 from modules.mototurismo.library.repositories.analysis_snapshots import (
     AnalysisSnapshotRepository,
 )
+from modules.mototurismo.library.repositories.moments import LibraryMomentRepository
 from modules.mototurismo.library.repositories.trips import TripRepository
 from modules.mototurismo.library.repositories.video_assets import (
     VideoAssetRepository,
@@ -21,6 +22,7 @@ class LibraryService:
         self.trips = TripRepository(connection)
         self.videos = VideoAssetRepository(connection)
         self.snapshots = AnalysisSnapshotRepository(connection)
+        self.moments = LibraryMomentRepository(connection)
 
     def list_trips(self) -> list[Trip]:
         return self.trips.list()
@@ -50,3 +52,15 @@ class LibraryService:
             "snapshot": snapshot,
             "analysis_payload": payload,
         }
+
+    def list_video_moments(
+        self, video_id: str, *, include_archived: bool = False
+    ) -> list[LibraryMoment]:
+        if self.videos.get(video_id) is None:
+            return []
+        return self.moments.list_for_video(
+            video_id, include_archived=include_archived
+        )
+
+    def get_moment(self, moment_id: str) -> LibraryMoment | None:
+        return self.moments.get(moment_id)

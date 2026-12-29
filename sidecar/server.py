@@ -24,8 +24,12 @@ from dataclasses import asdict
 
 from fastapi import HTTPException
 
-from modules.mototurismo.library.database import connect_database_readonly
+from modules.mototurismo.library.database import (
+    connect_database,
+    connect_database_readonly,
+)
 from modules.mototurismo.library.paths import database_path
+from modules.mototurismo.library.repositories.moments import LibraryMomentRepository
 from modules.mototurismo.library.service import LibraryService
 
 import argparse
@@ -262,6 +266,14 @@ class RunManager:
 
 
 manager = RunManager()
+
+
+class LibraryMomentRequest(BaseModel):
+    category: str
+    start_seconds: float
+    end_seconds: float
+    title: str | None = None
+    description: str | None = None
 
 
 class RunRequest(BaseModel):
@@ -711,6 +723,48 @@ async def library_list_unorganized_videos() -> dict:
         lambda service: service.list_unorganized_videos()
     )
     return {"videos": [asdict(video) for video in videos]}
+
+
+@app.post("/library/videos/{video_id}/moments")
+async def library_create_moment(video_id: str, req: LibraryMomentRequest) -> dict:
+    connection = connect_database(database_path())
+    try:
+        repository = LibraryMomentRepository(connection)
+        moment = repository.create(
+            video_id,
+            category=req.category,
+            title=req.title,
+            description=req.description,
+            start_seconds=req.start_seconds,
+            end_seconds=req.end_seconds,
+            origin="manual",
+        )
+        return {"moment": asdict(moment)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Video not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        connection.close()
+
+
+@app.get("/library/videos/{video_id}/moments")
+async def library_list_video_moments(video_id: str) -> dict:
+    def query(service):
+        if service.videos.get(video_id) is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        return service.list_video_moments(video_id)
+
+    moments = _library_query(query)
+    return {"moments": [asdict(moment) for moment in moments]}
+
+
+@app.get("/library/moments/{moment_id}")
+async def library_get_moment(moment_id: str) -> dict:
+    moment = _library_query(lambda service: service.get_moment(moment_id))
+    if moment is None:
+        raise HTTPException(status_code=404, detail="Moment not found")
+    return {"moment": asdict(moment)}
 
 
 @app.get("/library/videos/{video_id}")
