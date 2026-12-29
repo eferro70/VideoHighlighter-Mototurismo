@@ -442,7 +442,7 @@ def test_real_pipeline_cache_snapshot_survives_database_restart(
         assert len(callback_results) == 1
         assert cache.stats["hits"] == 2  # pipeline read + persistence read
         assert cache.stats["misses"] == 0
-        assert cache.stats["saves"] == 1  # only the initial real-cache save
+        assert cache.stats["saves"] == 2  # initial save + contextual timeline enrichment
         assert detector_initializations == [True]
         assert forbidden_calls == []
         assert video_reads == [str(video_path)]
