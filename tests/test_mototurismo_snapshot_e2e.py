@@ -255,8 +255,6 @@ def test_real_pipeline_cache_snapshot_survives_database_restart(
                     "context_end_seconds": 4.5,
                     "z_score": 2.7,
                     "runs": 2,
-                    "overlap_start_seconds": 3.0,
-                    "overlap_end_seconds": 4.0,
                 },
                 {
                     "event_type": "motion_peak",
