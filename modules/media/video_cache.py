@@ -109,7 +109,7 @@ def build_analysis_cache_params(gui_config: dict, config: dict, sample_rate: int
     # Rule edits/removals change the signature and cannot reuse stale events.
     if normalized_transcript_rules:
         params["transcript_event_rules"] = {
-            event_type: list(phrases)
+            event_type: sorted(phrases)
             for event_type, phrases in sorted(normalized_transcript_rules.items())
         }
 
