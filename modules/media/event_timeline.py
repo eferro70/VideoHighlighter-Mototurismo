@@ -45,6 +45,10 @@ class EventObservation:
     state: str
     source: str
     confidence: float | None = None
+    evidence_text: str | None = None
+    matched_phrase: str | None = None
+    evidence_start_seconds: float | None = None
+    evidence_end_seconds: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "event_type", _text(self.event_type, "event_type"))
@@ -69,23 +73,54 @@ class EventObservation:
                 raise ValueError("confidence must be finite and between 0 and 1")
             object.__setattr__(self, "confidence", confidence)
 
+        for field_name in ("evidence_text", "matched_phrase"):
+            value = getattr(self, field_name)
+            if value is not None:
+                object.__setattr__(self, field_name, _text(value, field_name))
+
+        evidence_start = self.evidence_start_seconds
+        evidence_end = self.evidence_end_seconds
+        if (evidence_start is None) != (evidence_end is None):
+            raise ValueError(
+                "evidence_start_seconds and evidence_end_seconds must be supplied together"
+            )
+        if evidence_start is not None:
+            evidence_start = _time(evidence_start, "evidence_start_seconds")
+            evidence_end = _time(evidence_end, "evidence_end_seconds")
+            if evidence_end < evidence_start:
+                raise ValueError("evidence_end_seconds must not precede evidence_start_seconds")
+            object.__setattr__(self, "evidence_start_seconds", evidence_start)
+            object.__setattr__(self, "evidence_end_seconds", evidence_end)
+
     def to_dict(self) -> dict:
-        return {
+        result = {
             "event_type": self.event_type,
             "timestamp_seconds": self.timestamp_seconds,
             "state": self.state,
             "source": self.source,
             "confidence": self.confidence,
         }
+        for field_name in (
+            "evidence_text", "matched_phrase",
+            "evidence_start_seconds", "evidence_end_seconds",
+        ):
+            value = getattr(self, field_name)
+            if value is not None:
+                result[field_name] = value
+        return result
 
     @classmethod
     def from_dict(cls, value) -> "EventObservation":
         if not isinstance(value, dict):
             raise TypeError("observation must be an object")
-        expected = {
+        required = {
             "event_type", "timestamp_seconds", "state", "source", "confidence"
         }
-        if set(value) != expected:
+        optional = {
+            "evidence_text", "matched_phrase",
+            "evidence_start_seconds", "evidence_end_seconds",
+        }
+        if not required.issubset(value) or not set(value).issubset(required | optional):
             raise ValueError("observation fields mismatch")
         return cls(**value)
 

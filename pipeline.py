@@ -515,6 +515,20 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         TRANSCRIPT_MODEL = gui_config.get("transcript_model", "base")
         TRANSCRIPT_SOURCE_LANG = gui_config.get("transcript_source_lang", "en")
         SEARCH_KEYWORDS = gui_config.get("search_keywords", [])
+        TRANSCRIPT_EVENT_RULES = gui_config.get("transcript_event_rules")
+        if TRANSCRIPT_EVENT_RULES is None:
+            _transcript_config = config.get("transcript", {}) or {}
+            TRANSCRIPT_EVENT_RULES = (
+                _transcript_config.get("event_rules", {})
+                if isinstance(_transcript_config, dict) else {}
+            )
+        from modules.audio.transcript_event_rules import (
+            normalize_transcript_event_rules,
+            generate_transcript_event_observations,
+        )
+        TRANSCRIPT_EVENT_RULES = normalize_transcript_event_rules(
+            TRANSCRIPT_EVENT_RULES or {}
+        )
         CREATE_SUBTITLES = gui_config.get("create_subtitles", False)
         SNAP_SUBTITLES = gui_config.get("snap_subtitles_to_shots", False)
         TRANSCRIPT_ONLY = gui_config.get("transcript_only", False)
@@ -984,6 +998,21 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                 log(f"✅ Found {len(keyword_matches)} keyword matches")
             else:
                 keyword_matches = []
+
+        # Transcript rules are opt-in and explicit. A single segment can create
+        # an observation, but downstream proposal generation still requires
+        # distinct positive sightings and an explicit category mapping.
+        if USE_TRANSCRIPT and TRANSCRIPT_EVENT_RULES and transcript_segments:
+            transcript_rule_observations = generate_transcript_event_observations(
+                transcript_segments,
+                TRANSCRIPT_EVENT_RULES,
+                time_offset_seconds=RANGE_START,
+            )
+            event_observations.extend(transcript_rule_observations)
+            log(
+                f"📝 Transcript event rules matched "
+                f"{len(transcript_rule_observations)} segment observation(s)"
+            )
 
         check_cancellation(cancel_flag, log, "transcript phase")
 

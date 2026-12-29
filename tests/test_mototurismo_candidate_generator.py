@@ -49,6 +49,37 @@ def test_generates_proposal_from_positive_sightings_and_preserves_gap_evidence()
     assert result.withheld == ()
 
 
+def test_transcript_text_and_phrase_survive_candidate_generation():
+    observations = [
+        EventObservation(
+            "fire", 5, "present", "transcript_rule",
+            evidence_text="I can see flames coming from the vehicle.",
+            matched_phrase="flames coming from",
+            evidence_start_seconds=4.5, evidence_end_seconds=5.5,
+        ),
+        EventObservation(
+            "fire", 9, "present", "transcript_rule",
+            evidence_text="The vehicle is on fire.",
+            matched_phrase="vehicle is on fire",
+            evidence_start_seconds=8.5, evidence_end_seconds=9.5,
+        ),
+    ]
+    candidates = group_event_observations(observations, max_gap_seconds=5)
+    result = generate_moment_proposals(
+        candidates, temporal_scope=_scope(),
+        category_map={"fire": "incidentes"},
+    )
+
+    assert len(result.proposals) == 1
+    assert result.proposals[0].evidence[0]["evidence_text"] == (
+        "I can see flames coming from the vehicle."
+    )
+    assert result.proposals[0].evidence[1]["matched_phrase"] == (
+        "vehicle is on fire"
+    )
+    assert result.proposals[0].evidence[0]["evidence_start_seconds"] == 4.5
+
+
 def test_does_not_guess_category_for_unmapped_object_class():
     result = generate_moment_proposals(
         _candidate(), temporal_scope=_scope(), category_map={}

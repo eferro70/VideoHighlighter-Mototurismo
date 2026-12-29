@@ -127,13 +127,24 @@ def generate_moment_proposals(
             withheld.append((key, "insufficient_temporal_extent",
                              "The positive sightings do not define a non-zero interval."))
             continue
-        evidence = tuple({
-            "event_type": item.event_type,
-            "source": item.source,
-            "timestamp_seconds": item.timestamp_seconds,
-            "state": item.state,
-            "confidence": item.confidence,
-        } for item in observations)
+        evidence_items = []
+        for item in observations:
+            record = {
+                "event_type": item.event_type,
+                "source": item.source,
+                "timestamp_seconds": item.timestamp_seconds,
+                "state": item.state,
+                "confidence": item.confidence,
+            }
+            for field_name in (
+                "evidence_text", "matched_phrase",
+                "evidence_start_seconds", "evidence_end_seconds",
+            ):
+                value = getattr(item, field_name, None)
+                if value is not None:
+                    record[field_name] = value
+            evidence_items.append(record)
+        evidence = tuple(evidence_items)
         proposals.append(MomentProposal(
             event_type=candidate.event_type,
             source=candidate.source,

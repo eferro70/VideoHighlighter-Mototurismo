@@ -167,6 +167,47 @@ def test_rejects_duplicate_timestamps_for_same_event_and_source():
         )
 
 
+def test_observation_evidence_metadata_round_trips_without_breaking_legacy_payloads():
+    observation = EventObservation(
+        event_type="fire",
+        timestamp_seconds=12.0,
+        state="present",
+        source="transcript_rule",
+        evidence_text="There are flames coming from that vehicle.",
+        matched_phrase="flames coming from",
+        evidence_start_seconds=11.5,
+        evidence_end_seconds=12.5,
+    )
+
+    restored = EventObservation.from_dict(observation.to_dict())
+    assert restored == observation
+
+    legacy = {
+        "event_type": "fire",
+        "timestamp_seconds": 12.0,
+        "state": "present",
+        "source": "human",
+        "confidence": None,
+    }
+    assert EventObservation.from_dict(legacy).to_dict() == legacy
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"evidence_start_seconds": 2.0},
+        {"evidence_end_seconds": 2.0},
+        {"evidence_start_seconds": 3.0, "evidence_end_seconds": 2.0},
+    ],
+)
+def test_observation_rejects_invalid_evidence_interval(kwargs):
+    with pytest.raises(ValueError):
+        EventObservation(
+            event_type="fire", timestamp_seconds=2.0, state="present",
+            source="transcript_rule", **kwargs
+        )
+
+
 def test_event_candidate_span_is_not_visible_duration():
     candidate, = group_event_observations(
         [obs(0.0), obs(3.0)], max_gap_seconds=3.0
