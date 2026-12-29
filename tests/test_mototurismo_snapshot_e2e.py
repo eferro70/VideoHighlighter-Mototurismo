@@ -235,6 +235,30 @@ def test_real_pipeline_cache_snapshot_survives_database_restart(
             ],
             "contextual_evidence": [
                 {
+                    "event_type": "audio_peak",
+                    "source": "audio_peak_detection",
+                    "timestamp_seconds": 3.25,
+                    "state": "unknown",
+                    "confidence": None,
+                    "contextual_only": True,
+                    "signal": "audio_peak",
+                },
+                {
+                    "event_type": "loudness_burst",
+                    "source": "loudness_analysis",
+                    "timestamp_seconds": 3.5,
+                    "state": "unknown",
+                    "confidence": None,
+                    "contextual_only": True,
+                    "signal": "loudness_burst",
+                    "context_start_seconds": 2.5,
+                    "context_end_seconds": 4.5,
+                    "z_score": 2.7,
+                    "runs": 2,
+                    "overlap_start_seconds": 3.0,
+                    "overlap_end_seconds": 4.0,
+                },
+                {
                     "event_type": "motion_peak",
                     "source": "motion_analysis",
                     "timestamp_seconds": 4.0,
@@ -286,9 +310,17 @@ def test_real_pipeline_cache_snapshot_survives_database_restart(
         "motion_curve": None,
         "motion_stops": [],
         "audio": {
-            "peaks": [],
+            "peaks": [3.25],
             "waveform": [0.0, 0.25, 0.0],
-            "loudness_bursts": [],
+            "loudness_bursts": [
+                {
+                    "start": 2.5,
+                    "end": 4.5,
+                    "peak_second": 3.5,
+                    "z": 2.7,
+                    "runs": 2,
+                }
+            ],
             "loudness_levels": [],
         },
     }
