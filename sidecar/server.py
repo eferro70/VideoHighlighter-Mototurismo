@@ -277,6 +277,14 @@ class LibraryMomentRequest(BaseModel):
     description: str | None = None
 
 
+class UpdateLibraryMomentRequest(BaseModel):
+    category: str
+    start_seconds: float
+    end_seconds: float
+    title: str | None = None
+    description: str | None = None
+
+
 class RunRequest(BaseModel):
     video_paths: list[str]
     config: dict
@@ -749,6 +757,47 @@ async def library_create_moment(video_id: str, req: LibraryMomentRequest) -> dic
         connection.close()
 
 
+
+@app.put("/library/moments/{moment_id}")
+async def library_update_moment(
+    moment_id: str, req: UpdateLibraryMomentRequest
+) -> dict:
+    connection = connect_database(database_path())
+    try:
+        moment = LibraryMomentRepository(connection).update(
+            moment_id,
+            category=req.category,
+            title=req.title,
+            description=req.description,
+            start_seconds=req.start_seconds,
+            end_seconds=req.end_seconds,
+        )
+        return {"moment": asdict(moment)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Moment not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        connection.close()
+
+
+@app.post("/library/moments/{moment_id}/{action}")
+async def library_set_moment_status(moment_id: str, action: str) -> dict:
+    if action not in {"archive", "restore"}:
+        raise HTTPException(status_code=404, detail="Action not found")
+    status = "archived" if action == "archive" else "active"
+    connection = connect_database(database_path())
+    try:
+        moment = LibraryMomentRepository(connection).set_status(moment_id, status)
+        return {"moment": asdict(moment)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Moment not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        connection.close()
+
+
 @app.get("/library/videos/{video_id}/stream")
 async def library_stream_video(video_id: str, request: Request):
     """Stream only the original file registered for this library video.
@@ -813,11 +862,13 @@ async def library_stream_video(video_id: str, request: Request):
 
 
 @app.get("/library/videos/{video_id}/moments")
-async def library_list_video_moments(video_id: str) -> dict:
+async def library_list_video_moments(
+    video_id: str, include_archived: bool = False
+) -> dict:
     def query(service):
         if service.videos.get(video_id) is None:
             raise HTTPException(status_code=404, detail="Video not found")
-        return service.list_video_moments(video_id)
+        return service.list_video_moments(video_id, include_archived=include_archived)
 
     moments = _library_query(query)
     return {"moments": [asdict(moment) for moment in moments]}
