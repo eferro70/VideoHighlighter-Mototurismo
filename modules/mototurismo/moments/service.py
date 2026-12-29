@@ -126,6 +126,7 @@ class MomentService:
     """
 
     def __init__(self, connection: sqlite3.Connection):
+        self.connection = connection
         self.repository = MomentRepository(connection)
 
     def create_candidate(self, **candidate: Any) -> Moment:
