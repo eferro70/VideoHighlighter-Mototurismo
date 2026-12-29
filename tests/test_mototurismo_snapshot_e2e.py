@@ -233,6 +233,27 @@ def test_real_pipeline_cache_snapshot_survives_database_restart(
                 {"event_type": "fire", "timestamp_seconds": 3.5, "state": "unknown", "source": "object_detector", "confidence": None},
                 {"event_type": "fire", "timestamp_seconds": 4.0, "state": "present", "source": "object_detector", "confidence": 0.88},
             ],
+            "contextual_evidence": [
+                {
+                    "event_type": "motion_peak",
+                    "source": "motion_analysis",
+                    "timestamp_seconds": 4.0,
+                    "state": "unknown",
+                    "confidence": None,
+                    "contextual_only": True,
+                    "signal": "motion_peak",
+                },
+                {
+                    "event_type": "scene",
+                    "source": "scene_detection",
+                    "timestamp_seconds": 6.0,
+                    "state": "unknown",
+                    "confidence": None,
+                    "contextual_only": True,
+                    "scene_start_seconds": 0.0,
+                    "scene_end_seconds": 12.0,
+                },
+            ],
             "candidates": [
                 {
                     "event_type": "fire",
