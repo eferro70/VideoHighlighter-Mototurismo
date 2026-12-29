@@ -230,3 +230,74 @@ def test_api_stream_returns_404_for_missing_original(api_library_db):
     with pytest.raises(HTTPException) as exc:
         asyncio.run(server.library_stream_video(api_library_db.id, request))
     assert exc.value.status_code == 404
+
+
+def test_moment_can_be_edited_and_archived_then_restored(tmp_path):
+    path, _, video = _database(tmp_path)
+    with connect_database(path) as connection:
+        repository = LibraryMomentRepository(connection)
+        created = repository.create(
+            video.id, category="paisagens", start_seconds=1, end_seconds=4,
+            title="Antes",
+        )
+        edited = repository.update(
+            created.id, category="curvas", start_seconds=3, end_seconds=7,
+            title="Depois", description="Trecho corrigido",
+        )
+        assert edited.category == "curvas"
+        assert edited.title == "Depois"
+        assert edited.description == "Trecho corrigido"
+        assert edited.start_seconds == 3
+        assert edited.end_seconds == 7
+        assert edited.status == "active"
+
+        archived = repository.set_status(created.id, "archived")
+        assert archived.status == "archived"
+        assert repository.list_for_video(video.id) == []
+        assert repository.list_for_video(video.id, include_archived=True) == [archived]
+
+        restored = repository.set_status(created.id, "active")
+        assert restored.status == "active"
+        assert repository.list_for_video(video.id) == [restored]
+
+
+def test_moment_update_rejects_interval_beyond_video_duration(tmp_path):
+    path, _, video = _database(tmp_path, duration=10)
+    with connect_database(path) as connection:
+        repository = LibraryMomentRepository(connection)
+        moment = repository.create(
+            video.id, category="estradas", start_seconds=1, end_seconds=3
+        )
+        with pytest.raises(ValueError, match="exceeds video duration"):
+            repository.update(
+                moment.id, category="estradas", start_seconds=2, end_seconds=11
+            )
+        assert repository.get(moment.id).end_seconds == 3
+
+
+def test_moment_update_and_status_api(api_library_db):
+    video = api_library_db
+    created = asyncio.run(server.library_create_moment(
+        video.id,
+        server.LibraryMomentRequest(
+            category="paisagens", start_seconds=1, end_seconds=4, title="Original"
+        ),
+    ))["moment"]
+    updated = asyncio.run(server.library_update_moment(
+        created["id"],
+        server.UpdateLibraryMomentRequest(
+            category="curvas", start_seconds=2, end_seconds=6, title="Editado"
+        ),
+    ))["moment"]
+    assert updated["title"] == "Editado"
+    assert updated["category"] == "curvas"
+
+    archived = asyncio.run(server.library_set_moment_status(created["id"], "archive"))["moment"]
+    assert archived["status"] == "archived"
+    active_list = asyncio.run(server.library_list_video_moments(video.id))
+    all_list = asyncio.run(server.library_list_video_moments(video.id, include_archived=True))
+    assert active_list["moments"] == []
+    assert all_list["moments"][0]["status"] == "archived"
+
+    restored = asyncio.run(server.library_set_moment_status(created["id"], "restore"))["moment"]
+    assert restored["status"] == "active"

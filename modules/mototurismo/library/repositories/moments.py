@@ -104,6 +104,70 @@ class LibraryMomentRepository:
             raise RuntimeError("Created moment could not be read back")
         return result
 
+
+    def update(
+        self,
+        moment_id: str,
+        *,
+        category: str,
+        start_seconds: float,
+        end_seconds: float,
+        title: str | None = None,
+        description: str | None = None,
+    ) -> LibraryMoment:
+        """Update editorial metadata and interval without touching source media."""
+        if not isinstance(category, str) or not category.strip():
+            raise ValueError("category must be a non-empty string")
+        category = category.strip()
+        start = _time_value(start_seconds, "start_seconds")
+        end = _time_value(end_seconds, "end_seconds")
+        if end < start:
+            raise ValueError("end_seconds must be greater than or equal to start_seconds")
+        clean_title = _optional_text(title, "title")
+        clean_description = _optional_text(description, "description")
+        now = utc_now()
+
+        with transaction(self.connection):
+            current = self.connection.execute(
+                "SELECT video_id FROM library_moments WHERE id = ?", (moment_id,)
+            ).fetchone()
+            if current is None:
+                raise KeyError(f"Unknown library moment: {moment_id}")
+            video = self.connection.execute(
+                "SELECT duration FROM video_assets WHERE id = ?", (current["video_id"],)
+            ).fetchone()
+            duration = video["duration"] if video is not None else None
+            if duration is not None and end > duration:
+                raise ValueError("moment interval exceeds video duration")
+            self.connection.execute(
+                """
+                UPDATE library_moments
+                SET category = ?, title = ?, description = ?,
+                    start_seconds = ?, end_seconds = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (category, clean_title, clean_description, start, end, now, moment_id),
+            )
+        result = self.get(moment_id)
+        if result is None:
+            raise RuntimeError("Updated moment could not be read back")
+        return result
+
+    def set_status(self, moment_id: str, status: str) -> LibraryMoment:
+        if status not in _ALLOWED_STATUSES:
+            raise ValueError("status must be active or archived")
+        with transaction(self.connection):
+            cursor = self.connection.execute(
+                "UPDATE library_moments SET status = ?, updated_at = ? WHERE id = ?",
+                (status, utc_now(), moment_id),
+            )
+            if cursor.rowcount == 0:
+                raise KeyError(f"Unknown library moment: {moment_id}")
+        result = self.get(moment_id)
+        if result is None:
+            raise RuntimeError("Updated moment could not be read back")
+        return result
+
     def get(self, moment_id: str) -> LibraryMoment | None:
         row = self.connection.execute(
             "SELECT * FROM library_moments WHERE id = ?", (moment_id,)

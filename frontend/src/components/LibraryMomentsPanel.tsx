@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
-import { Check, Clock3, Play, Plus, RefreshCw } from "lucide-react"
+import { Archive, Clock3, Edit, Play, Plus, RefreshCw, RotateCcw, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
-import { createVideoMoment, getVideoMoments, type LibraryMoment } from "@/lib/library-moments"
+import { createVideoMoment, getVideoMoments, setVideoMomentStatus, updateVideoMoment, type LibraryMoment } from "@/lib/library-moments"
 import { SIDECAR_BASE } from "@/lib/api"
 
 type Props = { videoId: string; duration: number | null }
@@ -29,6 +29,7 @@ export function LibraryMomentsPanel({ videoId, duration }: Props) {
   const playerRef = useRef<HTMLVideoElement>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
   const [error, setError] = useState("")
   const [category, setCategory] = useState("paisagens")
   const [title, setTitle] = useState("")
@@ -40,7 +41,7 @@ export function LibraryMomentsPanel({ videoId, duration }: Props) {
     setLoading(true)
     setError("")
     try {
-      setMoments(await getVideoMoments(videoId))
+      setMoments(await getVideoMoments(videoId, true))
     } catch (err) {
       setError(err instanceof Error ? err.message : "Não foi possível carregar os momentos.")
     } finally {
@@ -66,28 +67,69 @@ export function LibraryMomentsPanel({ videoId, duration }: Props) {
     startValue >= 0 && endValue >= startValue &&
     (duration == null || endValue <= duration)
 
+  const resetForm = () => {
+    setEditingId(null)
+    setCategory("paisagens")
+    setTitle("")
+    setDescription("")
+    setStart("0")
+    setEnd("5")
+  }
+
+  const beginEdit = (moment: LibraryMoment) => {
+    setEditingId(moment.id)
+    setCategory(moment.category)
+    setTitle(moment.title ?? "")
+    setDescription(moment.description ?? "")
+    setStart(String(moment.start_seconds))
+    setEnd(String(moment.end_seconds))
+    setError("")
+  }
+
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!validInterval || !category.trim()) return
     setSaving(true)
     setError("")
     try {
-      const created = await createVideoMoment(videoId, {
+      const payload = {
         category: category.trim(),
         title: title.trim() || undefined,
         description: description.trim() || undefined,
         start_seconds: startValue,
         end_seconds: endValue,
-      })
-      setMoments((current) => [...current, created].sort(
-        (a, b) => a.start_seconds - b.start_seconds || a.end_seconds - b.end_seconds,
-      ))
-      setTitle("")
-      setDescription("")
+      }
+      if (editingId) {
+        const updated = await updateVideoMoment(editingId, payload)
+        setMoments((current) => current.map((item) => item.id === updated.id ? updated : item)
+          .sort((a, b) => a.start_seconds - b.start_seconds || a.end_seconds - b.end_seconds))
+      } else {
+        const created = await createVideoMoment(videoId, payload)
+        setMoments((current) => [...current, created].sort(
+          (a, b) => a.start_seconds - b.start_seconds || a.end_seconds - b.end_seconds,
+        ))
+      }
+      resetForm()
     } catch (err) {
       setError(err instanceof Error ? err.message : "Não foi possível salvar o momento.")
     } finally {
       setSaving(false)
+    }
+  }
+
+  const changeStatus = async (moment: LibraryMoment) => {
+    const action = moment.status === "active" ? "archive" : "restore"
+    setError("")
+    try {
+      const updated = await setVideoMomentStatus(moment.id, action)
+      setMoments((current) => current.map((item) => item.id === updated.id ? updated : item))
+      if (editingId === moment.id) resetForm()
+      if (selectedMoment?.id === moment.id && action === "archive") {
+        setSelectedMoment(null)
+        setPlayerOpen(false)
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Não foi possível alterar o status do momento.")
     }
   }
 
@@ -159,23 +201,32 @@ export function LibraryMomentsPanel({ videoId, duration }: Props) {
               <li key={moment.id} className="flex flex-wrap items-start justify-between gap-3 rounded-md border p-3">
                 <div className="min-w-0">
                   <p className="font-medium">{moment.title || moment.category}</p>
-                  <p className="text-xs text-muted-foreground">{moment.category} · {timestamp(moment.start_seconds)}–{timestamp(moment.end_seconds)} · {moment.origin === "manual" ? "Manual" : moment.origin}</p>
+                  <p className="text-xs text-muted-foreground">{moment.category} · {timestamp(moment.start_seconds)}–{timestamp(moment.end_seconds)} · {moment.origin === "manual" ? "Manual" : moment.origin} · {moment.status === "active" ? "Ativo" : "Arquivado"}</p>
                   {moment.description && <p className="mt-1 text-sm">{moment.description}</p>}
                 </div>
-                <div className="flex items-center gap-2">
-                  <Button type="button" size="sm" variant="outline" onClick={() => { setError(""); setSelectedMoment(moment); setPlayerOpen(true) }}>
-                    <Play className="mr-1 size-3" /> Assistir
+                <div className="flex flex-wrap items-center gap-2">
+                  {moment.status === "active" && (
+                    <>
+                      <Button type="button" size="sm" variant="outline" onClick={() => { setError(""); setSelectedMoment(moment); setPlayerOpen(true) }}>
+                        <Play className="mr-1 size-3" /> Assistir
+                      </Button>
+                      <Button type="button" size="sm" variant="outline" onClick={() => beginEdit(moment)}>
+                        <Edit className="mr-1 size-3" /> Editar
+                      </Button>
+                    </>
+                  )}
+                  <Button type="button" size="sm" variant="outline" onClick={() => void changeStatus(moment)}>
+                    {moment.status === "active" ? <><Archive className="mr-1 size-3" /> Arquivar</> : <><RotateCcw className="mr-1 size-3" /> Restaurar</>}
                   </Button>
-                  <span className="inline-flex items-center gap-1 rounded-full border px-2 py-1 text-xs text-muted-foreground">
-                    <Check className="size-3" /> Ativo
-                  </span>
                 </div>
               </li>
             ))}
           </ol>
         )}
         <form onSubmit={(event) => void submit(event)} className="space-y-3 border-t pt-4">
-          <div className="flex items-center gap-2 text-sm font-medium"><Plus className="size-4" /> Registrar momento manual</div>
+          <div className="flex items-center gap-2 text-sm font-medium">
+            {editingId ? <><Edit className="size-4" /> Editar momento</> : <><Plus className="size-4" /> Registrar momento manual</>}
+          </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="space-y-1 text-sm">
               <span>Categoria</span>
@@ -203,8 +254,9 @@ export function LibraryMomentsPanel({ videoId, duration }: Props) {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="flex items-center gap-1 text-xs text-muted-foreground"><Clock3 className="size-3" /> {duration == null ? "Duração não informada" : `Duração: ${timestamp(duration)}`}</p>
             <Button type="submit" disabled={saving || !validInterval || !category.trim()}>
-              {saving ? "Salvando…" : "Salvar momento"}
+              {saving ? "Salvando…" : editingId ? "Salvar alterações" : "Salvar momento"}
             </Button>
+            {editingId && <Button type="button" variant="ghost" onClick={resetForm}><X className="mr-1 size-4" /> Cancelar edição</Button>}
           </div>
           {!validInterval && <p className="text-xs text-destructive">Informe um intervalo válido dentro da duração do vídeo.</p>}
         </form>
