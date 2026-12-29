@@ -769,6 +769,8 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         motion_curve = None  # For timeline viewer; absent from older caches
         motion_stops = []    # Sudden stops; peaks are the curve's tops
         audio_peaks = []
+        loudness_bursts = []
+        loudness_levels = []
         waveform_data = None  # For timeline viewer
         using_cache = False
 
@@ -838,6 +840,10 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                             if isinstance(audio_block, dict) and "peaks" in audio_block:
                                 audio_peaks = audio_block.get("peaks", [])
                                 waveform_data = audio_block.get("waveform")
+                                # Context already measured and cached is reusable
+                                # even when audio scoring is disabled for this run.
+                                loudness_bursts = audio_block.get("loudness_bursts") or []
+                                loudness_levels = audio_block.get("loudness_levels") or []
                             else:
                                 # Legacy format
                                 audio_peaks = cached_data.get("audio_peaks", [])
@@ -1254,11 +1260,10 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         LOUDNESS_BURST_POINTS = gui_config.get(
             "loudness_burst_points",
             config.get("scoring", {}).get("loudness_burst_points", 0))
-        loudness_bursts = []
         # Per-second dBFS, kept because the report compares the level measured
         # during each labelled class and that needs a value for every second,
         # not only the ones that stood out. See modules/audio/level_by_class.py.
-        loudness_levels = []
+        # Values restored above remain available as context even when scoring is off.
         if LOUDNESS_BURST_POINTS:
             _cached_blob = cached_data if "cached_data" in locals() else None
             _cached_bursts = None
@@ -2022,6 +2027,8 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                 scenes=scenes,
                 motion_peaks=motion_peaks,
                 motion_stops=motion_stops,
+                audio_peaks=audio_peaks,
+                loudness_bursts=loudness_bursts,
                 time_offset_seconds=RANGE_START,
             ))
             if use_cache:
@@ -2035,7 +2042,7 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                         params=analysis_params,
                     )
                 except Exception as exc:
-                    log(f"⚠️ Could not cache contextual motion/scene evidence: {exc}")
+                    log(f"⚠️ Could not cache contextual evidence: {exc}")
 
         # ========== END CACHE SAVE ==========
 
