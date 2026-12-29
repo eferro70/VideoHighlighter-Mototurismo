@@ -1630,6 +1630,9 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                 # otherwise actions by name (typed, or the Kinetics-700 list).
                 from modules.vision import action_siglip
 
+                def report_action_event_observation(observation):
+                    event_observations.append(observation)
+
                 def report_action_coverage(evidence):
                     try:
                         coverage_evidence_callback(video_path, evidence)
@@ -1685,6 +1688,15 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     
                     all_action_detections = normalized_detections
                     log(f"✅ Normalized {len(all_action_detections)} detections to 5-element format")
+
+                    try:
+                        action_siglip._report_action_event_observations(
+                            report_action_event_observation,
+                            all_action_detections,
+                            time_offset_seconds=RANGE_START,
+                        )
+                    except action_siglip.ActionEventObservationCallbackError as exc:
+                        raise AnalysisCallbackError(str(exc)) from exc
 
                     # 1️⃣ Group consecutive actions chronologically - GROUP EACH ACTION TYPE SEPARATELY
                     sequences_by_action = defaultdict(list)
@@ -1754,9 +1766,16 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     log(f"✅ Action recognition: {len(action_detections)} action sequences selected (total duration: {total_duration:.1f}s)")
 
             except Exception as e:
-                from modules.vision.action_siglip import ActionCoverageCallbackError
+                from modules.vision.action_siglip import (
+                    ActionCoverageCallbackError,
+                    ActionEventObservationCallbackError,
+                )
                 if isinstance(e, ActionCoverageCallbackError):
                     raise CoverageEvidenceCallbackError(str(e)) from e
+                if isinstance(e, ActionEventObservationCallbackError):
+                    raise AnalysisCallbackError(str(e)) from e
+                if isinstance(e, AnalysisCallbackError):
+                    raise
                 log(f"⚠ Action recognition failed: {e}")
                 import traceback
                 log(f"Full error: {traceback.format_exc()}")
@@ -1883,21 +1902,66 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                 else:
                     log("✅ Analysis data collected for external persistence.")
 
-        # Preserve event observations already present in a cache. A cached
-        # pass does not rerun the detector and must not manufacture negatives.
+        # Preserve cached observations and merge any newly backfilled action
+        # detections. A cached pass must not manufacture negative observations.
         if using_cache and isinstance(analysis_data, dict):
-            if "event_timeline" not in analysis_data and event_observations:
-                from modules.media.event_timeline import group_event_observations
-                event_max_gap = float(gui_config.get("event_max_gap_seconds", 2.0))
+            if event_observations:
+                from modules.media.event_timeline import (
+                    EventObservation,
+                    group_event_observations,
+                )
+                cached_timeline = analysis_data.get("event_timeline") or {}
+                cached_items = cached_timeline.get("observations", [])
+                merged_by_key = {}
+                for raw in cached_items:
+                    item = EventObservation.from_dict(raw)
+                    key = (
+                        item.event_type, item.timestamp_seconds, item.state,
+                        item.source, item.confidence,
+                    )
+                    merged_by_key[key] = item
+                for item in event_observations:
+                    key = (
+                        item.event_type, item.timestamp_seconds, item.state,
+                        item.source, item.confidence,
+                    )
+                    merged_by_key[key] = item
+                merged_observations = sorted(
+                    merged_by_key.values(),
+                    key=lambda item: (
+                        item.timestamp_seconds, item.event_type, item.source,
+                        item.state, item.confidence if item.confidence is not None else -1,
+                    ),
+                )
+                event_max_gap = float(
+                    cached_timeline.get(
+                        "max_gap_seconds",
+                        gui_config.get("event_max_gap_seconds", 2.0),
+                    )
+                )
                 event_candidates = group_event_observations(
-                    event_observations, max_gap_seconds=event_max_gap
+                    merged_observations, max_gap_seconds=event_max_gap
                 )
                 analysis_data["event_timeline"] = {
                     "schema": "mototurismo-event-timeline/1",
                     "max_gap_seconds": event_max_gap,
-                    "observations": [item.to_dict() for item in event_observations],
+                    "observations": [
+                        item.to_dict() for item in merged_observations
+                    ],
                     "candidates": [item.to_dict() for item in event_candidates],
                 }
+                if use_cache:
+                    try:
+                        cache = VideoAnalysisCache(
+                            cache_dir=gui_config.get("cache_dir", "./cache")
+                        )
+                        cache.save(
+                            processed_video_path,
+                            analysis_data,
+                            params=analysis_params,
+                        )
+                    except Exception as exc:
+                        log(f"⚠️ Could not update cached event timeline: {exc}")
 
         # ========== END CACHE SAVE ==========
 

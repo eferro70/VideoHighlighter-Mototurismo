@@ -15,6 +15,10 @@ from object_recognition import (
     ObjectEventObservationCallbackError,
     _report_object_event_observations,
 )
+from modules.vision.action_siglip import (
+    ActionEventObservationCallbackError,
+    _report_action_event_observations,
+)
 
 
 def test_object_detections_emit_timestamped_positive_observations():
@@ -69,6 +73,51 @@ def test_observation_callback_failure_is_not_silently_swallowed():
             fail, ["car"], [(0, 0, 1, 1, 0.9)], 5.0
         )
 
+
+
+
+def test_action_detections_emit_deduplicated_timestamped_observations():
+    recorded = []
+    count = _report_action_event_observations(
+        recorded.append,
+        [
+            (1.0, 10, 0, 0.72, "riding motorcycle"),
+            (1.0, 10, 0, 0.91, "riding motorcycle"),
+            (2.5, 25, 0, 0.83, "turning"),
+            (3.0, 30, 0, float("nan"), "braking"),
+            (4.0, 40, 0, 1.2, "braking"),
+            (5.0, 50, 0, 0.9, ""),
+        ],
+        time_offset_seconds=30.0,
+    )
+
+    assert count == 2
+    assert [
+        (item.event_type, item.timestamp_seconds, item.state,
+         item.source, item.confidence)
+        for item in recorded
+    ] == [
+        ("riding motorcycle", 31.0, "present", "action_recognition", 0.91),
+        ("turning", 32.5, "present", "action_recognition", 0.83),
+    ]
+
+
+def test_action_observation_callback_failure_is_not_silently_swallowed():
+    def fail(_observation):
+        raise OSError("timeline unavailable")
+
+    with pytest.raises(
+        ActionEventObservationCallbackError, match="timeline unavailable"
+    ):
+        _report_action_event_observations(
+            fail, [(1.0, 10, 0, 0.9, "turning")]
+        )
+
+
+def test_action_observation_without_callback_is_noop():
+    assert _report_action_event_observations(
+        None, [(1.0, 10, 0, 0.9, "turning")]
+    ) == 0
 
 def test_event_timeline_round_trips_as_json_for_analysis_snapshot():
     observations = [

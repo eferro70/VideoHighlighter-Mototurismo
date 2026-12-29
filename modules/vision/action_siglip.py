@@ -641,6 +641,74 @@ def _read_frames(video_path: str, wanted: Iterable[int], on_frame,
     return index
 
 
+class ActionEventObservationCallbackError(Exception):
+    """A detected action could not be delivered to the event timeline."""
+
+
+def _report_action_event_observations(
+    callback, detections, time_offset_seconds=0.0,
+):
+    """Emit deduplicated positive action detections as timestamped observations.
+
+    Only model detections are emitted. A window with no detected action is not
+    an absence observation, and detector coverage remains a separate record.
+    """
+    if callback is None or not detections:
+        return 0
+
+    import math
+    from modules.media.event_timeline import EventObservation
+
+    if isinstance(time_offset_seconds, bool):
+        raise ValueError("time_offset_seconds must be finite and non-negative")
+    offset = float(time_offset_seconds)
+    if not math.isfinite(offset) or offset < 0:
+        raise ValueError("time_offset_seconds must be finite and non-negative")
+
+    best_by_action_time = {}
+    for detection in detections:
+        if not isinstance(detection, (tuple, list)) or len(detection) < 5:
+            continue
+        raw_timestamp, _, _, raw_confidence, raw_name = detection[:5]
+        if isinstance(raw_timestamp, bool) or isinstance(raw_confidence, bool):
+            continue
+        try:
+            timestamp = float(raw_timestamp)
+            confidence = float(raw_confidence)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if (not math.isfinite(timestamp) or timestamp < 0
+                or not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0):
+            continue
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            continue
+
+        key = (raw_name.strip(), offset + timestamp)
+        if key not in best_by_action_time or confidence > best_by_action_time[key]:
+            best_by_action_time[key] = confidence
+
+    emitted = 0
+    for (action_name, timestamp), confidence in sorted(
+        best_by_action_time.items(), key=lambda item: (item[0][1], item[0][0])
+    ):
+        observation = EventObservation(
+            event_type=action_name,
+            timestamp_seconds=timestamp,
+            state="present",
+            source="action_recognition",
+            confidence=confidence,
+        )
+        try:
+            callback(observation)
+        except Exception as exc:
+            raise ActionEventObservationCallbackError(
+                f"Could not deliver {action_name!r} action observation "
+                f"at {timestamp:.3f}s: {exc}"
+            ) from exc
+        emitted += 1
+    return emitted
+
+
 def run_action_detection_siglip(video_path: str, *, head: Optional[ActionHead] = None,
                                 encoder=None, detector=None, device: str = "AUTO",
                                 interesting_actions: Optional[Sequence[str]] = None,
