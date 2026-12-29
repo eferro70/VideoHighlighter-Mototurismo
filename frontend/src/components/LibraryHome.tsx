@@ -10,6 +10,7 @@ import {
   Map,
   RefreshCw,
   Search,
+  Star,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -477,7 +478,7 @@ export function LibraryHome({ onOpenTools }: Props) {
             </section>
           )}
 
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <SummaryCard icon={<Map className="size-5" />} label="Viagens" value={trips.length} />
             <SummaryCard icon={<Film className="size-5" />} label="Originais" value="Preservados" />
             <button
@@ -488,6 +489,12 @@ export function LibraryHome({ onOpenTools }: Props) {
             >
               <SummaryCard icon={<Inbox className="size-5" />} label="Não organizados · ver vídeos" value={unorganized.length} />
             </button>
+            <div aria-label="Momentos: funcionalidade em preparação" title="A curadoria de momentos será disponibilizada em uma próxima etapa.">
+              <SummaryCard icon={<Film className="size-5" />} label="Momentos" value="Em preparação" />
+            </div>
+            <div aria-label="Favoritos: funcionalidade em preparação" title="A lista de favoritos será disponibilizada em uma próxima etapa.">
+              <SummaryCard icon={<Star className="size-5" />} label="Favoritos" value="Em preparação" />
+            </div>
           </div>
 
           <section className="space-y-3">
