@@ -101,10 +101,10 @@ def migrate(connection: sqlite3.Connection) -> None:
                     and recorded == _LEGACY_EDITORIAL_MOMENTS_MIGRATION
                 ):
                     # The legacy editorial schema used v8 for library_moments.
-                    # The later v10 migration depends on the current review
-                    # tables, so its presence proves the v8 schema layer was
-                    # already applied. Do not execute non-idempotent DDL again.
-                    if 10 not in applied:
+                    # Migration 9 alters moment_evidence, so an applied v9
+                    # proves the current v8 review schema already exists.
+                    # Do not replay v8's non-idempotent DDL while v10 is pending.
+                    if 9 not in applied:
                         migration.upgrade(connection)
                     continue
                 raise MigrationError(
