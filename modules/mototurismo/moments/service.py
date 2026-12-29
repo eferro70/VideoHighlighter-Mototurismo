@@ -177,10 +177,14 @@ class MomentService:
             if not isinstance(raw_candidates, list):
                 raise ValueError("snapshot event timeline candidates must be a list")
             candidates = tuple(_event_candidate(item) for item in raw_candidates)
+            contextual_evidence = timeline.get("contextual_evidence", ())
+            if not isinstance(contextual_evidence, list):
+                raise ValueError("snapshot contextual evidence must be a list")
             generation = generate_moment_proposals(
                 candidates,
                 temporal_scope=snapshot.temporal_scope,
                 category_map=category_map,
+                contextual_evidence=contextual_evidence,
             )
 
         created = []
@@ -274,10 +278,14 @@ class MomentService:
             if not isinstance(raw_candidates, list):
                 raise ValueError("snapshot event timeline candidates must be a list")
             candidates = tuple(_event_candidate(item) for item in raw_candidates)
+            contextual_evidence = timeline.get("contextual_evidence", ())
+            if not isinstance(contextual_evidence, list):
+                raise ValueError("snapshot contextual evidence must be a list")
             generation = generate_moment_proposals(
                 candidates,
                 temporal_scope=snapshot.temporal_scope,
                 category_map=category_map,
+                contextual_evidence=contextual_evidence,
             )
 
         invalid_indices = sorted(set(clean_matches) - set(range(len(generation.proposals))))
