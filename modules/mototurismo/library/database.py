@@ -101,9 +101,11 @@ def migrate(connection: sqlite3.Connection) -> None:
                     and recorded == _LEGACY_EDITORIAL_MOMENTS_MIGRATION
                 ):
                     # The legacy editorial schema used v8 for library_moments.
-                    # Apply current review tables without rewriting the old
-                    # migration record or touching legacy editorial data.
-                    migration.upgrade(connection)
+                    # The later v10 migration depends on the current review
+                    # tables, so its presence proves the v8 schema layer was
+                    # already applied. Do not execute non-idempotent DDL again.
+                    if 10 not in applied:
+                        migration.upgrade(connection)
                     continue
                 raise MigrationError(
                     f"Applied migration {migration.VERSION} does not match "
