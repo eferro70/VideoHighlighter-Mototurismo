@@ -38,6 +38,17 @@ class SnapshotGenerationResult:
     generation: GenerationResult
 
 
+@dataclass(frozen=True)
+class SnapshotReconciliationResult:
+    """Explicitly matched proposals reconciled; all other indices remain unmatched."""
+
+    snapshot_id: str
+    video_id: str
+    reconciled_moments: tuple[Moment, ...]
+    unmatched_proposal_indices: tuple[int, ...]
+    generation: GenerationResult
+
+
 def _reject_json_constant(value: str) -> None:
     raise ValueError("Snapshot payload contains an invalid JSON number: " + value)
 
@@ -211,6 +222,107 @@ class MomentService:
             video_id=snapshot.video_id,
             created_moments=tuple(created),
             existing_moment_ids=tuple(existing_ids),
+            generation=generation,
+        )
+
+
+    def reconcile_from_snapshot(
+        self,
+        snapshot_id: str,
+        *,
+        category_map: Mapping[str, str | Sequence[str]],
+        moment_matches: Mapping[int, str],
+        actor: str = "system",
+    ) -> SnapshotReconciliationResult:
+        """Reconcile only caller-confirmed proposal-to-moment identities.
+
+        Proposal indices not present in moment_matches are returned for review;
+        this method never guesses identities or merges ambiguous moments.
+        """
+        if not isinstance(actor, str) or not actor.strip():
+            raise ValueError("actor must be a non-empty string")
+        if not isinstance(moment_matches, Mapping):
+            raise ValueError("moment_matches must map proposal indices to moment ids")
+        clean_matches: dict[int, str] = {}
+        used_moment_ids: set[str] = set()
+        for index, moment_id in moment_matches.items():
+            if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+                raise ValueError("moment match indices must be non-negative integers")
+            if not isinstance(moment_id, str) or not moment_id.strip():
+                raise ValueError("matched moment ids must be non-empty strings")
+            if moment_id in used_moment_ids:
+                raise ValueError("each existing moment may match at most one proposal")
+            clean_matches[index] = moment_id.strip()
+            used_moment_ids.add(moment_id.strip())
+
+        snapshot = AnalysisSnapshotRepository(self.connection).get(snapshot_id)
+        if snapshot is None:
+            raise KeyError("Unknown analysis snapshot: " + snapshot_id)
+        payload = _read_validated_snapshot(snapshot)
+        timeline = payload.get("event_timeline")
+        if timeline is None:
+            generation = GenerationResult(
+                (), (("event_timeline", "missing_event_timeline",
+                      "Snapshot does not contain an event timeline."),)
+            )
+        else:
+            if not isinstance(timeline, Mapping) or timeline.get(
+                "schema"
+            ) != "mototurismo-event-timeline/1":
+                raise ValueError("snapshot event timeline schema is invalid")
+            raw_candidates = timeline.get("candidates")
+            if not isinstance(raw_candidates, list):
+                raise ValueError("snapshot event timeline candidates must be a list")
+            candidates = tuple(_event_candidate(item) for item in raw_candidates)
+            generation = generate_moment_proposals(
+                candidates,
+                temporal_scope=snapshot.temporal_scope,
+                category_map=category_map,
+            )
+
+        invalid_indices = sorted(set(clean_matches) - set(range(len(generation.proposals))))
+        if invalid_indices:
+            raise ValueError(
+                "moment match indices are outside generated proposals: "
+                + ", ".join(str(item) for item in invalid_indices)
+            )
+
+        reconciled = []
+        unmatched = []
+        for index, proposal in enumerate(generation.proposals):
+            moment_id = clean_matches.get(index)
+            if moment_id is None:
+                unmatched.append(index)
+                continue
+            existing = self.get(moment_id)
+            if existing is None:
+                raise KeyError("Unknown matched moment: " + moment_id)
+            if existing.video_id != snapshot.video_id:
+                raise ValueError("matched moment belongs to a different video")
+            categories = [
+                {"category": name, "role": role}
+                for name, role in proposal.categories
+            ]
+            result = self.repository.reconcile(
+                moment_id,
+                snapshot_id=snapshot.id,
+                observed_start_seconds=proposal.observed_start_seconds,
+                observed_end_seconds=proposal.observed_end_seconds,
+                suggested_start_seconds=proposal.observed_start_seconds,
+                suggested_end_seconds=proposal.observed_end_seconds,
+                title=proposal.title,
+                categories=categories,
+                evidence=list(proposal.evidence),
+                confidence_band=proposal.confidence_band,
+                actor=actor.strip(),
+            )
+            reconciled.append(result)
+
+        return SnapshotReconciliationResult(
+            snapshot_id=snapshot.id,
+            video_id=snapshot.video_id,
+            reconciled_moments=tuple(reconciled),
+            unmatched_proposal_indices=tuple(unmatched),
             generation=generation,
         )
 

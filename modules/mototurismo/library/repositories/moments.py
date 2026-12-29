@@ -438,10 +438,12 @@ class MomentRepository:
 
             previous_categories = self.list_categories(previous.id)
             previous_evidence = self.list_evidence(previous.id)
+            # A prior human category edit remains authoritative across later
+            # machine-generated versions; checking only the latest version would
+            # lose that provenance after the first reanalysis.
             category_was_edited = any(
                 item.action in {"category", "other"}
                 for item in self.list_history(moment_id)
-                if item.moment_version_id == previous.id
             )
             human_interval_or_title_edit = (
                 previous.current_start_seconds != previous.suggested_start_seconds
