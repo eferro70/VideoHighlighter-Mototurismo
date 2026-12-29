@@ -108,6 +108,16 @@ def test_database_upgrade_from_previous_schema_preserves_library_records(tmp_pat
     connection = sqlite3.connect(path, isolation_level=None)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute(
+        """
+        CREATE TABLE schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            checksum TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        )
+        """
+    )
     for migration in MIGRATIONS[:-1]:
         migration.upgrade(connection)
         connection.execute(
