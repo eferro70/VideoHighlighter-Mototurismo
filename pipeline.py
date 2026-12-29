@@ -1997,6 +1997,46 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     except Exception as exc:
                         log(f"⚠️ Could not update cached event timeline: {exc}")
 
+        # Add contextual-only motion and scene signals after cache restoration
+        # as well as fresh analysis. These signals enrich event proposals but
+        # never enter EventObservation grouping or create candidates.
+        if isinstance(analysis_data, dict):
+            from modules.media.contextual_evidence import build_contextual_evidence
+            from modules.media.event_timeline import group_event_observations
+
+            timeline = analysis_data.get("event_timeline")
+            if not isinstance(timeline, dict):
+                event_max_gap = float(gui_config.get("event_max_gap_seconds", 2.0))
+                event_candidates = group_event_observations(
+                    event_observations, max_gap_seconds=event_max_gap
+                )
+                timeline = {
+                    "schema": "mototurismo-event-timeline/1",
+                    "max_gap_seconds": event_max_gap,
+                    "observations": [item.to_dict() for item in event_observations],
+                    "candidates": [item.to_dict() for item in event_candidates],
+                }
+                analysis_data["event_timeline"] = timeline
+
+            timeline["contextual_evidence"] = list(build_contextual_evidence(
+                scenes=scenes,
+                motion_peaks=motion_peaks,
+                motion_stops=motion_stops,
+                time_offset_seconds=RANGE_START,
+            ))
+            if use_cache:
+                try:
+                    cache = VideoAnalysisCache(
+                        cache_dir=gui_config.get("cache_dir", "./cache")
+                    )
+                    cache.save(
+                        processed_video_path,
+                        analysis_data,
+                        params=analysis_params,
+                    )
+                except Exception as exc:
+                    log(f"⚠️ Could not cache contextual motion/scene evidence: {exc}")
+
         # ========== END CACHE SAVE ==========
 
         # Deliver the complete analysis to the external persistence layer.
