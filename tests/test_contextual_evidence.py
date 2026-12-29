@@ -19,7 +19,7 @@ def test_contextual_evidence_applies_source_video_offset_once():
     ]
     assert all(item["state"] == "unknown" for item in records)
     assert all(item["confidence"] is None for item in records)
-    scene = records[0]
+    scene = next(item for item in records if item["event_type"] == "scene")
     assert scene["scene_start_seconds"] == 61.0
     assert scene["scene_end_seconds"] == 64.0
     assert all(item["contextual_only"] for item in records)
