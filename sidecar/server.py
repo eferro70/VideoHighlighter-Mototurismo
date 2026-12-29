@@ -699,6 +699,12 @@ async def library_list_trip_videos(trip_id: str) -> dict:
     return {"videos": [asdict(video) for video in videos]}
 
 
+@app.get("/library/videos")
+async def library_list_videos() -> dict:
+    videos = _library_query(lambda service: service.list_all_videos())
+    return {"videos": [asdict(video) for video in videos]}
+
+
 @app.get("/library/videos/unorganized")
 async def library_list_unorganized_videos() -> dict:
     videos = _library_query(
