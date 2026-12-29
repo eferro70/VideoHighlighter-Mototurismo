@@ -165,11 +165,12 @@ def _create_legacy_editorial_library_database(path, tmp_path):
     )
     connection.commit()
     connection.close()
+    return video, snapshot
 
 
 def test_legacy_editorial_moments_migration_is_preserved_and_extended(tmp_path):
     path = tmp_path / "legacy-library.sqlite3"
-    _create_legacy_editorial_library_database(path, tmp_path)
+    video, snapshot = _create_legacy_editorial_library_database(path, tmp_path)
 
     with connect_database(path) as connection:
         legacy = connection.execute(
