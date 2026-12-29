@@ -121,6 +121,17 @@ def test_api_returns_404_for_videos_of_missing_trip(library_db):
     assert exc.value.status_code == 404
 
 
+def test_api_lists_all_videos(library_db):
+    _, _, organized, unorganized = library_db
+
+    result = asyncio.run(server.library_list_videos())
+
+    assert [video["id"] for video in result["videos"]] == [
+        organized.id,
+        unorganized.id,
+    ]
+
+
 def test_api_lists_unorganized_videos(library_db):
     _, _, _, unorganized = library_db
 
