@@ -81,7 +81,7 @@ def _insert_moment_and_version(connection):
 def test_migration_nine_is_applied_and_creates_evidence_details_schema(tmp_path):
     with connect_database(tmp_path / "library.sqlite3") as connection:
         row = connection.execute(
-            "SELECT version, name FROM schema_migrations ORDER BY version DESC LIMIT 1"
+            "SELECT version, name FROM schema_migrations WHERE version = 9"
         ).fetchone()
         assert tuple(row) == (9, "moment_evidence_details")
         tables = {
