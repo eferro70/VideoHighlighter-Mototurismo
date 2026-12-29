@@ -102,7 +102,7 @@ def test_migration_nine_is_applied_and_creates_evidence_details_schema(tmp_path)
 
 
 
-def _create_legacy_editorial_library_database(path):
+def _create_legacy_editorial_library_database(path, tmp_path):
     connection = sqlite3.connect(path)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
@@ -125,13 +125,7 @@ def _create_legacy_editorial_library_database(path):
             """,
             (migration.VERSION, migration.NAME, migration.checksum(), "legacy"),
         )
-    connection.execute(
-        """
-        INSERT INTO video_assets(
-            id, original_path, display_name, created_at, updated_at
-        ) VALUES ('legacy-video', '/videos/legacy.mp4', 'legacy.mp4', 'old', 'old')
-        """
-    )
+    video, snapshot = _active_snapshot(connection, tmp_path)
     connection.execute(
         """
         CREATE TABLE library_moments (
@@ -155,10 +149,11 @@ def _create_legacy_editorial_library_database(path):
             id, video_id, category, title, description, start_seconds,
             end_seconds, origin, status, created_at, updated_at
         ) VALUES (
-            'legacy-moment-1', 'legacy-video', 'paisagens', 'Mirante antigo',
+            'legacy-moment-1', ?, 'paisagens', 'Mirante antigo',
             'Registro legado', 12, 18, 'manual', 'approved', 'old', 'old'
         )
-        """
+        """,
+        (video.id,),
     )
     connection.execute(
         """
@@ -174,7 +169,7 @@ def _create_legacy_editorial_library_database(path):
 
 def test_legacy_editorial_moments_migration_is_preserved_and_extended(tmp_path):
     path = tmp_path / "legacy-library.sqlite3"
-    _create_legacy_editorial_library_database(path)
+    _create_legacy_editorial_library_database(path, tmp_path)
 
     with connect_database(path) as connection:
         legacy = connection.execute(
@@ -211,7 +206,74 @@ def test_legacy_editorial_moments_migration_is_preserved_and_extended(tmp_path):
         latest = connection.execute(
             "SELECT version, name FROM schema_migrations ORDER BY version DESC LIMIT 1"
         ).fetchone()
-        assert tuple(latest) == (9, "moment_evidence_details")
+        assert tuple(latest) == (10, "import_legacy_library_moments")
+
+        moment = connection.execute(
+            """
+            SELECT id, video_id, current_version_id, review_status, created_at, updated_at
+            FROM moments WHERE id = 'legacy-moment-1'
+            """
+        ).fetchone()
+        assert tuple(moment) == (
+            "legacy-moment-1", video.id, "legacy-import-version:legacy-moment-1",
+            "approved", "old", "old",
+        )
+
+        version = connection.execute(
+            """
+            SELECT snapshot_id, version_number, observed_start_seconds,
+                   observed_end_seconds, suggested_start_seconds,
+                   suggested_end_seconds, current_start_seconds,
+                   current_end_seconds, suggested_title, current_title,
+                   detector_confidence, evidence_strength, confidence_band, created_at
+            FROM moment_versions WHERE id = 'legacy-import-version:legacy-moment-1'
+            """
+        ).fetchone()
+        assert tuple(version) == (
+            snapshot.id, 1, 12.0, 18.0, 12.0, 18.0, 12.0, 18.0,
+            "Mirante antigo", "Mirante antigo", None, None, "low", "old",
+        )
+        category = connection.execute(
+            """
+            SELECT category, role FROM moment_categories
+            WHERE moment_version_id = 'legacy-import-version:legacy-moment-1'
+            """
+        ).fetchone()
+        assert tuple(category) == ("paisagens", "primary")
+
+        history = connection.execute(
+            """
+            SELECT action, actor, after_json FROM moment_revision_history
+            WHERE moment_id = 'legacy-moment-1'
+            """
+        ).fetchone()
+        assert history["action"] == "created"
+        assert history["actor"] == "legacy_migration"
+        assert json.loads(history["after_json"])["legacy_import"] == {
+            "legacy_moment_id": "legacy-moment-1",
+            "origin": "manual",
+            "status": "approved",
+            "description": "Registro legado",
+        }
+
+        imported = connection.execute(
+            """
+            SELECT legacy_moment_id, moment_id, source_payload_json
+            FROM legacy_moment_imports WHERE legacy_moment_id = 'legacy-moment-1'
+            """
+        ).fetchone()
+        assert imported["legacy_moment_id"] == "legacy-moment-1"
+        assert imported["moment_id"] == "legacy-moment-1"
+        assert json.loads(imported["source_payload_json"])["description"] == "Registro legado"
+
+    # Reopening the database runs the migration runner again. No rows may be
+    # duplicated, and the immutable first version remains the only version.
+    with connect_database(path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM moments").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM moment_versions").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM moment_categories").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM moment_revision_history").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM legacy_moment_imports").fetchone()[0] == 1
 
 
 def test_moment_version_requires_completed_validated_snapshot(tmp_path):
