@@ -4,7 +4,7 @@ import sqlite3
 import pytest
 
 from modules.mototurismo.library.database import connect_database
-from modules.mototurismo.library.entities import (
+from modules.mototurismo.library.moment_entities import (
     Moment,
     MomentVersion,
     MomentEvidence,
