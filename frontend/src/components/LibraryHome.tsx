@@ -483,11 +483,12 @@ export function LibraryHome({ onOpenTools }: Props) {
             <SummaryCard icon={<Film className="size-5" />} label="Originais" value="Preservados" />
             <button
               type="button"
-              className="text-left rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="block w-full cursor-pointer rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => document.getElementById("unorganized-videos")?.scrollIntoView({ behavior: "smooth", block: "start" })}
-              aria-label={`Ir para vídeos não organizados: ${unorganized.length}`}
+              aria-label={`Abrir lista de vídeos não organizados: ${unorganized.length} vídeos`}
+              title="Abrir a seção Não organizados"
             >
-              <SummaryCard icon={<Inbox className="size-5" />} label="Não organizados · ver vídeos" value={unorganized.length} />
+              <SummaryCard icon={<Inbox className="size-5" />} label="Não organizados · abrir lista" value={unorganized.length} />
             </button>
             <div aria-label="Momentos: funcionalidade em preparação" title="A curadoria de momentos será disponibilizada em uma próxima etapa.">
               <SummaryCard icon={<Film className="size-5" />} label="Momentos" value="Em preparação" />
