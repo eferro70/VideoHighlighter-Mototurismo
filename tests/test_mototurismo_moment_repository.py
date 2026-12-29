@@ -100,6 +100,41 @@ def test_create_requires_exactly_one_primary_category_and_rolls_back(tmp_path, c
         assert connection.execute("SELECT COUNT(*) FROM moment_versions").fetchone()[0] == 0
 
 
+def test_transcript_evidence_details_are_persisted_and_carried_into_revisions(tmp_path):
+    with connect_database(tmp_path / "library.sqlite3") as connection:
+        _snapshot(connection, tmp_path)
+        repo = MomentRepository(connection)
+        moment = repo.create(
+            video_id="video-one", snapshot_id="snapshot-one",
+            observed_start_seconds=42, observed_end_seconds=51,
+            suggested_start_seconds=40, suggested_end_seconds=54,
+            title="Fogo na estrada", categories=CATEGORIES,
+            evidence=[{
+                "event_type": "fire", "source": "transcript_rule",
+                "timestamp_seconds": 43, "state": "present", "confidence": None,
+                "evidence_text": "I can see flames coming from the vehicle.",
+                "matched_phrase": "flames coming from",
+                "evidence_start_seconds": 42.5,
+                "evidence_end_seconds": 43.5,
+            }],
+            moment_id="moment-transcript", version_id="version-transcript",
+        )
+
+        first_version = repo.get_current_version(moment.id)
+        first_evidence, = repo.list_evidence(first_version.id)
+        assert first_evidence.details == {
+            "evidence_text": "I can see flames coming from the vehicle.",
+            "matched_phrase": "flames coming from",
+            "evidence_start_seconds": 42.5,
+            "evidence_end_seconds": 43.5,
+        }
+
+        repo.revise(moment.id, actor="user", title="Incêndio na estrada")
+        revised_version = repo.get_current_version(moment.id)
+        revised_evidence, = repo.list_evidence(revised_version.id)
+        assert revised_evidence.details == first_evidence.details
+
+
 def test_revision_creates_immutable_version_and_preserves_original_suggestion(tmp_path):
     with connect_database(tmp_path / "library.sqlite3") as connection:
         _snapshot(connection, tmp_path)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import dataclass
 from typing import Literal
@@ -106,6 +107,7 @@ class MomentEvidence:
     timestamp_seconds: float
     state: EvidenceState
     confidence: float | None
+    details_json: str | None = None
 
     def __post_init__(self) -> None:
         for field in ("moment_version_id", "snapshot_id", "event_type", "source"):
@@ -114,6 +116,18 @@ class MomentEvidence:
         _optional_confidence(self.confidence, "confidence")
         if self.state not in {"present", "occluded", "absent", "unknown"}:
             raise ValueError("state is invalid")
+        if self.details_json is not None:
+            try:
+                details = json.loads(self.details_json)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("details_json must contain a JSON object") from exc
+            if not isinstance(details, dict):
+                raise ValueError("details_json must contain a JSON object")
+
+    @property
+    def details(self) -> dict:
+        """Return supplemental evidence fields without changing the core record."""
+        return {} if self.details_json is None else json.loads(self.details_json)
 
 
 @dataclass(frozen=True)

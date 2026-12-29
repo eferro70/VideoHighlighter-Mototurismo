@@ -308,6 +308,7 @@ class MomentRepository:
             evidence_values = [
                 {
                     "event_type": item.event_type, "source": item.source,
+                    **item.details,
                     "timestamp_seconds": item.timestamp_seconds,
                     "state": item.state, "confidence": item.confidence,
                 }
@@ -566,12 +567,13 @@ class MomentRepository:
                 """
                 INSERT INTO moment_evidence(
                     moment_version_id, snapshot_id, event_type, source,
-                    timestamp_seconds, state, confidence
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    timestamp_seconds, state, confidence, details_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     version_id, snapshot_id, item["event_type"], item["source"],
                     item["timestamp_seconds"], item["state"], item["confidence"],
+                    item.get("details_json"),
                 ),
             )
 
@@ -620,10 +622,19 @@ class MomentRepository:
             if key in seen:
                 raise ValueError("duplicate evidence observations are not allowed")
             seen.add(key)
+            core_fields = {
+                "event_type", "source", "timestamp_seconds", "state", "confidence"
+            }
+            details = {
+                key: value for key, value in item.items() if key not in core_fields
+            }
+            details_json = _json_object(
+                details if details else None, "evidence details"
+            )
             result.append({
                 "event_type": event_type, "source": source,
                 "timestamp_seconds": timestamp, "state": state,
-                "confidence": confidence,
+                "confidence": confidence, "details_json": details_json,
             })
         return result
 
