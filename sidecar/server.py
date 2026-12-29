@@ -268,7 +268,15 @@ class RunManager:
 manager = RunManager()
 
 
-class LibraryMomentRequest(BaseModel):\n    category: str\n    start_seconds: float\n    end_seconds: float\n    title: str | None = None\n    description: str | None = None\n\n\nclass RunRequest(BaseModel):
+class LibraryMomentRequest(BaseModel):
+    category: str
+    start_seconds: float
+    end_seconds: float
+    title: str | None = None
+    description: str | None = None
+
+
+class RunRequest(BaseModel):
     video_paths: list[str]
     config: dict
 
