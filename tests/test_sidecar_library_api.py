@@ -127,8 +127,8 @@ def test_api_lists_all_videos(library_db):
     result = asyncio.run(server.library_list_videos())
 
     assert [video["id"] for video in result["videos"]] == [
-        organized.id,
         unorganized.id,
+        organized.id,
     ]
 
 
