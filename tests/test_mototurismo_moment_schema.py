@@ -77,12 +77,12 @@ def _insert_moment_and_version(connection):
     )
 
 
-def test_migration_eight_is_applied_and_creates_moment_schema(tmp_path):
+def test_migration_nine_is_applied_and_creates_evidence_details_schema(tmp_path):
     with connect_database(tmp_path / "library.sqlite3") as connection:
         row = connection.execute(
             "SELECT version, name FROM schema_migrations ORDER BY version DESC LIMIT 1"
         ).fetchone()
-        assert tuple(row) == (8, "moment_candidates")
+        assert tuple(row) == (9, "moment_evidence_details")
         tables = {
             row["name"] for row in connection.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'"
@@ -92,6 +92,12 @@ def test_migration_eight_is_applied_and_creates_moment_schema(tmp_path):
             "moments", "moment_versions", "moment_evidence",
             "moment_categories", "moment_revision_history",
         } <= tables
+        evidence_columns = {
+            row["name"] for row in connection.execute(
+                "PRAGMA table_info(moment_evidence)"
+            )
+        }
+        assert "details_json" in evidence_columns
 
 
 def test_moment_version_requires_completed_validated_snapshot(tmp_path):

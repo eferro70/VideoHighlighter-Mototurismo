@@ -352,6 +352,7 @@ def test_concurrent_connections_initialize_the_same_database(tmp_path):
         (6, "coverage_evidence_history"),
         (7, "snapshot_coverage_results"),
         (8, "moment_candidates"),
+        (9, "moment_evidence_details"),
     ]
 
 

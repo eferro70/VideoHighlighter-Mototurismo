@@ -305,7 +305,7 @@ class MomentRepository:
                 [{"category": item.category, "role": item.role} for item in old_categories]
                 if clean_categories is None else clean_categories
             )
-            evidence_values = [
+            evidence_values = self._normalise_evidence([
                 {
                     "event_type": item.event_type, "source": item.source,
                     **item.details,
@@ -313,7 +313,7 @@ class MomentRepository:
                     "state": item.state, "confidence": item.confidence,
                 }
                 for item in old_evidence
-            ]
+            ])
             new_number = self._next_version_number(moment_id)
             self._insert_version(
                 version_id=identifier, moment_id=moment_id, video_id=previous.video_id,
