@@ -15,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+import { LibraryMomentsPanel } from "@/components/LibraryMomentsPanel"
 import {
   getAllLibraryVideos,
   getLibraryTripVideos,
@@ -386,6 +387,7 @@ export function LibraryHome({ onOpenTools }: Props) {
             </CardContent>
           </Card>
           <VideoMetadata video={selectedVideo.video} />
+          <LibraryMomentsPanel videoId={selectedVideo.video.id} duration={selectedVideo.video.duration} />
           <CoverageSummary coverage={asRecord(selectedVideo.snapshot?.coverage)} />
           {selectedVideo.analysis_status === "available" ? (
             <>
