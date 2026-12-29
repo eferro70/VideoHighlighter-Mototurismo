@@ -140,7 +140,7 @@ def test_versions_evidence_and_categories_are_immutable(tmp_path):
             connection.execute(
                 "UPDATE moment_evidence SET state = 'unknown' WHERE moment_version_id = 'version-1'"
             )
-        with pytest.raises(sqlite3.IntegrityError, match="moment version categories are immutable"):
+        with pytest.raises(sqlite3.IntegrityError, match="moment version categories cannot be deleted"):
             connection.execute(
                 "DELETE FROM moment_categories WHERE moment_version_id = 'version-1'"
             )
