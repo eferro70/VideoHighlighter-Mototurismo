@@ -1,0 +1,105 @@
+import pytest
+
+from modules.media.event_timeline import EventObservation, group_event_observations
+from modules.mototurismo.library.temporal_scope import (
+    TemporalInterval, TemporalScope, TemporalStreamScope,
+)
+from modules.mototurismo.moments.candidate_generator import generate_moment_proposals
+
+
+def _scope(end=30.0):
+    return TemporalScope(
+        schema_version=2,
+        scope_kind="full",
+        timebase="source_presentation_seconds",
+        clock_origin="first_valid_video_pts",
+        source_duration_seconds=end,
+        requested=TemporalInterval(0.0, end),
+        processed_duration_seconds=end,
+        streams={"video": TemporalStreamScope(
+            coverage_intervals=(TemporalInterval(0.0, end),)
+        )},
+    )
+
+
+def _candidate():
+    observations = [
+        EventObservation("fire", 5, "present", "object_detector", 0.91),
+        EventObservation("fire", 7, "occluded", "object_detector", None),
+        EventObservation("fire", 9, "present", "object_detector", 0.88),
+    ]
+    return group_event_observations(observations, max_gap_seconds=5)
+
+
+def test_generates_proposal_from_positive_sightings_and_preserves_gap_evidence():
+    result = generate_moment_proposals(
+        _candidate(), temporal_scope=_scope(),
+        category_map={"fire": ["incidentes", "estradas"]},
+    )
+    assert len(result.proposals) == 1
+    proposal = result.proposals[0]
+    assert (proposal.observed_start_seconds, proposal.observed_end_seconds) == (5, 9)
+    assert proposal.categories == (
+        ("incidentes", "primary"), ("estradas", "secondary")
+    )
+    assert [item["state"] for item in proposal.evidence] == [
+        "present", "occluded", "present"
+    ]
+    assert proposal.confidence_band == "intermediate"
+    assert result.withheld == ()
+
+
+def test_does_not_guess_category_for_unmapped_object_class():
+    result = generate_moment_proposals(
+        _candidate(), temporal_scope=_scope(), category_map={}
+    )
+    assert result.proposals == ()
+    assert result.withheld[0][1] == "unmapped_event_type"
+
+
+def test_withholds_single_sighting_without_inventing_interval():
+    candidate = group_event_observations(
+        [EventObservation("fire", 5, "present", "object_detector", 0.9)],
+        max_gap_seconds=2,
+    )
+    result = generate_moment_proposals(
+        candidate, temporal_scope=_scope(), category_map={"fire": "incidentes"}
+    )
+    assert result.proposals == ()
+    assert result.withheld[0][1] == "insufficient_temporal_extent"
+
+
+def test_withholds_when_temporal_scope_is_unknown():
+    result = generate_moment_proposals(
+        _candidate(), temporal_scope=None, category_map={"fire": "incidentes"}
+    )
+    assert result.proposals == ()
+    assert result.withheld[0][1] == "unknown_temporal_scope"
+
+
+def test_withholds_observations_outside_video_coverage():
+    partial = TemporalScope(
+        schema_version=2,
+        scope_kind="partial",
+        timebase="source_presentation_seconds",
+        clock_origin="first_valid_video_pts",
+        source_duration_seconds=30.0,
+        requested=TemporalInterval(0.0, 30.0),
+        processed_duration_seconds=10.0,
+        streams={"video": TemporalStreamScope(
+            coverage_intervals=(TemporalInterval(0.0, 2.0),
+                                TemporalInterval(8.0, 16.0))
+        )},
+    )
+    result = generate_moment_proposals(
+        _candidate(), temporal_scope=partial, category_map={"fire": "incidentes"}
+    )
+    assert result.proposals == ()
+    assert result.withheld[0][1] == "outside_video_coverage"
+
+
+def test_rejects_invalid_category_mapping_values():
+    with pytest.raises(ValueError, match="non-empty"):
+        generate_moment_proposals(
+            _candidate(), temporal_scope=_scope(), category_map={"fire": [" "]}
+        )
