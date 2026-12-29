@@ -494,6 +494,6 @@ def test_real_pipeline_cache_snapshot_survives_database_restart(
         assert len(callback_calls) == 1
         assert forbidden_calls == []
         assert cache.stats["hits"] == 2
-        assert cache.stats["saves"] == 1
+        assert cache.stats["saves"] == 2  # initial save + contextual timeline enrichment
     finally:
         reopened.close()
