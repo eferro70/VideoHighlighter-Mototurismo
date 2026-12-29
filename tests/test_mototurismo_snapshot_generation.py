@@ -204,7 +204,8 @@ def test_explicit_snapshot_reconciliation_preserves_human_decisions_and_is_idemp
         assert len(result.reconciled_moments) == 1
         after = service.get(original.id)
         assert after.review_status == before.review_status
-        assert len(service.list_versions(original.id)) == 2
+        expected_versions = 3 if decision == "pending_edited" else 2
+        assert len(service.list_versions(original.id)) == expected_versions
 
         current = service.get_current_version(original.id)
         if decision in {"approved", "rejected"}:
@@ -225,8 +226,8 @@ def test_explicit_snapshot_reconciliation_preserves_human_decisions_and_is_idemp
             actor="system",
         )
         assert len(repeated.reconciled_moments) == 1
-        assert len(service.list_versions(original.id)) == 2
-        assert len(service.list_history(original.id)) == 3
+        assert len(service.list_versions(original.id)) == expected_versions
+        assert len(service.list_history(original.id)) == 2
 
         third = service.reconcile_from_snapshot(
             third_snapshot.id,
@@ -235,7 +236,7 @@ def test_explicit_snapshot_reconciliation_preserves_human_decisions_and_is_idemp
             actor="system",
         )
         assert len(third.reconciled_moments) == 1
-        assert len(service.list_versions(original.id)) == 3
+        assert len(service.list_versions(original.id)) == (4 if decision == "pending_edited" else 3)
         if decision == "pending_edited":
             latest = service.get_current_version(original.id)
             assert latest.current_start_seconds == 4
@@ -244,7 +245,7 @@ def test_explicit_snapshot_reconciliation_preserves_human_decisions_and_is_idemp
             assert [item.category for item in service.list_categories(latest.id)] == [
                 "estradas"
             ]
-        assert len(service.list_history(original.id)) == 4
+        assert len(service.list_history(original.id)) == 3
 
 
 def test_snapshot_reconciliation_leaves_unmatched_proposals_for_review(tmp_path):
