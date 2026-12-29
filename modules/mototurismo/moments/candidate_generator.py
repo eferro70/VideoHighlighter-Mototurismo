@@ -102,7 +102,19 @@ def generate_moment_proposals(
             continue
         if not isinstance(temporal_scope, TemporalScope):
             raise TypeError("temporal_scope must be a TemporalScope or None")
-        observations = candidate.observations
+        # EventCandidate stores non-positive observations inside its explicit
+        # gaps. Reassemble them here so evidence and coverage checks retain
+        # occlusion/unknown context instead of silently dropping it.
+        observations_by_time = {
+            item.timestamp_seconds: item for item in candidate.observations
+        }
+        for gap in candidate.gaps:
+            for item in gap.observations:
+                observations_by_time[item.timestamp_seconds] = item
+        observations = tuple(
+            observations_by_time[timestamp]
+            for timestamp in sorted(observations_by_time)
+        )
         if any(not _covered(item.timestamp_seconds, temporal_scope)
                for item in observations):
             withheld.append((key, "outside_video_coverage",
