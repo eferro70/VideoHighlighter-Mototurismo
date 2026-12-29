@@ -215,11 +215,6 @@ export function LibraryHome({ onOpenTools }: Props) {
     )
   }, [allVideos, query])
 
-  const tripNames = useMemo(
-    () => new Map(trips.map((trip) => [trip.id, trip.name])),
-    [trips],
-  )
-
   const filteredUnorganized = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase("pt-BR")
     if (!normalized) return unorganized
@@ -398,7 +393,7 @@ export function LibraryHome({ onOpenTools }: Props) {
                     <VideoRow
                       key={video.id}
                       video={video}
-                      context={video.trip_id ? tripNames.get(video.trip_id) ?? "Viagem associada" : "Não organizado"}
+                      context={video.trip_id ? trips.find((trip) => trip.id === video.trip_id)?.name ?? "Viagem associada" : "Não organizado"}
                       onClick={() => void openVideo(video)}
                     />
                   ))}
