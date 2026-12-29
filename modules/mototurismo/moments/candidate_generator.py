@@ -63,11 +63,108 @@ def _covered(timestamp: float, scope: TemporalScope) -> bool:
     )
 
 
+
+
+def _contextual_evidence_for_interval(
+    contextual_evidence, *, start, end, temporal_scope
+):
+    """Select context overlapping an existing proposal, never create one."""
+    if isinstance(contextual_evidence, (str, bytes)) or not isinstance(
+        contextual_evidence, Sequence
+    ):
+        raise ValueError("contextual_evidence must be a sequence")
+
+    selected = []
+    seen = set()
+    coverage = temporal_scope.streams["video"].coverage_intervals
+    for item in contextual_evidence:
+        if not isinstance(item, Mapping):
+            raise ValueError("contextual evidence items must be mappings")
+        event_type = item.get("event_type")
+        source = item.get("source")
+        state = item.get("state")
+        confidence = item.get("confidence")
+        if (not isinstance(event_type, str) or not event_type.strip()
+                or not isinstance(source, str) or not source.strip()):
+            raise ValueError("contextual evidence requires event_type and source")
+        if state != "unknown" or confidence is not None:
+            raise ValueError("contextual evidence must be unknown with no confidence")
+
+        scene_start = item.get("scene_start_seconds")
+        scene_end = item.get("scene_end_seconds")
+        core = {
+            "event_type": event_type.strip(),
+            "source": source.strip(),
+            "state": "unknown",
+            "confidence": None,
+        }
+        details = {
+            key: value for key, value in item.items()
+            if key not in {"event_type", "source", "timestamp_seconds", "state", "confidence"}
+        }
+
+        if scene_start is not None or scene_end is not None:
+            if (isinstance(scene_start, bool) or isinstance(scene_end, bool)
+                    or not isinstance(scene_start, (int, float))
+                    or not isinstance(scene_end, (int, float))
+                    or not math.isfinite(scene_start) or not math.isfinite(scene_end)
+                    or scene_start < 0 or scene_end <= scene_start):
+                raise ValueError("contextual scene interval is invalid")
+            overlap_start = max(start, float(scene_start))
+            overlap_end = min(end, float(scene_end))
+            if overlap_end <= overlap_start:
+                continue
+            for interval in coverage:
+                covered_start = max(overlap_start, interval.start_seconds)
+                covered_end = min(overlap_end, interval.end_seconds)
+                if covered_end <= covered_start:
+                    continue
+                timestamp = (covered_start + covered_end) / 2.0
+                key = (core["event_type"], core["source"], timestamp)
+                if key in seen:
+                    continue
+                seen.add(key)
+                record = {
+                    **core,
+                    "timestamp_seconds": timestamp,
+                    **details,
+                    "overlap_start_seconds": covered_start,
+                    "overlap_end_seconds": covered_end,
+                }
+                selected.append(record)
+            continue
+
+        timestamp = item.get("timestamp_seconds")
+        if (isinstance(timestamp, bool) or not isinstance(timestamp, (int, float))
+                or not math.isfinite(timestamp) or timestamp < start or timestamp > end):
+            continue
+        timestamp = float(timestamp)
+        if not _covered(timestamp, temporal_scope):
+            continue
+        key = (core["event_type"], core["source"], timestamp)
+        if key in seen:
+            continue
+        seen.add(key)
+        selected.append({
+            **core,
+            "timestamp_seconds": timestamp,
+            **details,
+        })
+
+    return tuple(sorted(
+        selected,
+        key=lambda item: (
+            item["timestamp_seconds"], item["event_type"], item["source"]
+        ),
+    ))
+
+
 def generate_moment_proposals(
     candidates: Sequence[EventCandidate],
     *,
     temporal_scope: TemporalScope | None,
     category_map: Mapping[str, str | Sequence[str]],
+    contextual_evidence: Sequence[Mapping] = (),
 ) -> GenerationResult:
     """Create review proposals without guessing labels or temporal continuity.
 
@@ -144,7 +241,12 @@ def generate_moment_proposals(
                 if value is not None:
                     record[field_name] = value
             evidence_items.append(record)
-        evidence = tuple(evidence_items)
+        evidence = tuple(evidence_items) + _contextual_evidence_for_interval(
+            contextual_evidence,
+            start=start,
+            end=end,
+            temporal_scope=temporal_scope,
+        )
         proposals.append(MomentProposal(
             event_type=candidate.event_type,
             source=candidate.source,
