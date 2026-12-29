@@ -24,9 +24,13 @@ from dataclasses import asdict
 
 from fastapi import HTTPException
 
-from modules.mototurismo.library.database import (\n    connect_database,\n    connect_database_readonly,\n)
+from modules.mototurismo.library.database import (
+    connect_database,
+    connect_database_readonly,
+)
 from modules.mototurismo.library.paths import database_path
-from modules.mototurismo.library.repositories.moments import LibraryMomentRepository\nfrom modules.mototurismo.library.service import LibraryService
+from modules.mototurismo.library.repositories.moments import LibraryMomentRepository
+from modules.mototurismo.library.service import LibraryService
 
 import argparse
 import asyncio
