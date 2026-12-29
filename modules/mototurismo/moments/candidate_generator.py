@@ -91,8 +91,12 @@ def _contextual_evidence_for_interval(
         if state != "unknown" or confidence is not None:
             raise ValueError("contextual evidence must be unknown with no confidence")
 
-        scene_start = item.get("scene_start_seconds")
-        scene_end = item.get("scene_end_seconds")
+        interval_start = item.get(
+            "context_start_seconds", item.get("scene_start_seconds")
+        )
+        interval_end = item.get(
+            "context_end_seconds", item.get("scene_end_seconds")
+        )
         core = {
             "event_type": event_type.strip(),
             "source": source.strip(),
@@ -104,15 +108,15 @@ def _contextual_evidence_for_interval(
             if key not in {"event_type", "source", "timestamp_seconds", "state", "confidence"}
         }
 
-        if scene_start is not None or scene_end is not None:
-            if (isinstance(scene_start, bool) or isinstance(scene_end, bool)
-                    or not isinstance(scene_start, (int, float))
-                    or not isinstance(scene_end, (int, float))
-                    or not math.isfinite(scene_start) or not math.isfinite(scene_end)
-                    or scene_start < 0 or scene_end <= scene_start):
-                raise ValueError("contextual scene interval is invalid")
-            overlap_start = max(start, float(scene_start))
-            overlap_end = min(end, float(scene_end))
+        if interval_start is not None or interval_end is not None:
+            if (isinstance(interval_start, bool) or isinstance(interval_end, bool)
+                    or not isinstance(interval_start, (int, float))
+                    or not isinstance(interval_end, (int, float))
+                    or not math.isfinite(interval_start) or not math.isfinite(interval_end)
+                    or interval_start < 0 or interval_end <= interval_start):
+                raise ValueError("contextual interval is invalid")
+            overlap_start = max(start, float(interval_start))
+            overlap_end = min(end, float(interval_end))
             if overlap_end <= overlap_start:
                 continue
             for interval in coverage:
