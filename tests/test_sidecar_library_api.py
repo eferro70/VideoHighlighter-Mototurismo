@@ -6,6 +6,7 @@ from fastapi import HTTPException
 
 import sidecar.server as server
 from modules.mototurismo.library.database import connect_database
+from modules.mototurismo.library.repositories.moments import MomentRepository
 from modules.mototurismo.library.repositories.analysis_snapshots import (
     AnalysisSnapshotRepository,
 )
@@ -164,6 +165,159 @@ def test_api_returns_404_for_missing_video(library_db):
         asyncio.run(server.library_get_video("missing"))
 
     assert exc.value.status_code == 404
+
+
+
+def create_moment(db_path, tmp_path, video, *, moment_id="moment-api"):
+    with connect_database(db_path) as connection:
+        snapshot = create_active_snapshot(connection, tmp_path, video)
+        return MomentRepository(connection).create(
+            video_id=video.id,
+            snapshot_id=snapshot.id,
+            observed_start_seconds=40,
+            observed_end_seconds=52,
+            suggested_start_seconds=39,
+            suggested_end_seconds=54,
+            title="Fogo na estrada",
+            categories=[
+                {"category": "incidentes", "role": "primary"},
+                {"category": "estradas", "role": "secondary"},
+            ],
+            evidence=[{
+                "event_type": "fire",
+                "source": "action_recognition",
+                "timestamp_seconds": 43,
+                "state": "present",
+                "confidence": 0.82,
+                "evidence_text": "Flames visible beside the road",
+            }],
+            actor="system",
+            moment_id=moment_id,
+        )
+
+
+def test_api_lists_moments_for_video_and_filters_review_status(library_db, tmp_path):
+    db_path, _, organized, _ = library_db
+    moment = create_moment(db_path, tmp_path, organized)
+
+    result = asyncio.run(server.library_list_video_moments(organized.id))
+    assert [item["id"] for item in result["moments"]] == [moment.id]
+    assert result["moments"][0]["review_status"] == "pending_review"
+    assert result["moments"][0]["current_version"]["current_start_seconds"] == 39
+    assert [item["category"] for item in result["moments"][0]["categories"]] == [
+        "incidentes", "estradas"
+    ]
+    assert result["moments"][0]["evidence"][0]["details"] == {
+        "evidence_text": "Flames visible beside the road"
+    }
+
+    approved = asyncio.run(server.library_approve_moment(
+        moment.id, server.MomentReviewRequest(actor="reviewer")
+    ))
+    assert approved["moment"]["review_status"] == "approved"
+    pending = asyncio.run(server.library_list_video_moments(
+        organized.id, review_status="pending_review"
+    ))
+    assert pending["moments"] == []
+
+
+def test_api_gets_moment_with_versions_evidence_and_audit_history(library_db, tmp_path):
+    db_path, _, organized, _ = library_db
+    moment = create_moment(db_path, tmp_path, organized)
+
+    result = asyncio.run(server.library_get_moment(moment.id))
+    detail = result["moment"]
+    assert detail["id"] == moment.id
+    assert detail["current_version"]["suggested_title"] == "Fogo na estrada"
+    assert len(detail["versions"]) == 1
+    assert [item["action"] for item in detail["history"]] == ["created"]
+    assert detail["evidence"][0]["details"]["evidence_text"] == (
+        "Flames visible beside the road"
+    )
+
+
+def test_api_revises_moment_as_new_version_and_preserves_audit(library_db, tmp_path):
+    db_path, _, organized, _ = library_db
+    moment = create_moment(db_path, tmp_path, organized)
+
+    result = asyncio.run(server.library_revise_moment(
+        moment.id,
+        server.MomentRevisionRequest(
+            actor="reviewer",
+            start_seconds=38,
+            end_seconds=56,
+            title="Incêndio próximo à pista",
+            categories=[
+                {"category": "incidentes", "role": "primary"},
+                {"category": "paisagens", "role": "secondary"},
+            ],
+        ),
+    ))
+    detail = result["moment"]
+    assert detail["current_version"]["version_number"] == 2
+    assert detail["current_version"]["current_start_seconds"] == 38
+    assert detail["current_version"]["current_end_seconds"] == 56
+    assert detail["current_version"]["suggested_start_seconds"] == 39
+    assert detail["current_version"]["current_title"] == "Incêndio próximo à pista"
+    assert [item["category"] for item in detail["categories"]] == [
+        "incidentes", "paisagens"
+    ]
+    assert [item["action"] for item in detail["history"]] == ["created", "other"]
+    assert detail["evidence"][0]["details"]["evidence_text"] == (
+        "Flames visible beside the road"
+    )
+
+
+def test_api_rejects_moment_and_requires_explicit_reopen_before_edit(library_db, tmp_path):
+    db_path, _, organized, _ = library_db
+    moment = create_moment(db_path, tmp_path, organized)
+
+    rejected = asyncio.run(server.library_reject_moment(
+        moment.id, server.MomentReviewRequest(actor="reviewer")
+    ))
+    assert rejected["moment"]["review_status"] == "rejected"
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server.library_revise_moment(
+            moment.id,
+            server.MomentRevisionRequest(
+                actor="reviewer", title="Não deveria editar"
+            ),
+        ))
+    assert exc.value.status_code == 422
+
+    reopened = asyncio.run(server.library_reopen_moment(
+        moment.id, server.MomentReviewRequest(actor="reviewer")
+    ))
+    assert reopened["moment"]["review_status"] == "pending_review"
+    edited = asyncio.run(server.library_revise_moment(
+        moment.id,
+        server.MomentRevisionRequest(
+            actor="reviewer", title="Título após reabertura"
+        ),
+    ))
+    assert edited["moment"]["current_version"]["current_title"] == (
+        "Título após reabertura"
+    )
+
+
+def test_api_returns_404_for_moments_of_missing_video_and_missing_moment(library_db):
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server.library_list_video_moments("missing"))
+    assert exc.value.status_code == 404
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server.library_get_moment("missing"))
+    assert exc.value.status_code == 404
+
+
+def test_api_returns_422_for_invalid_moment_review_filter(library_db):
+    _, _, organized, _ = library_db
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(server.library_list_video_moments(
+            organized.id, review_status="unknown"
+        ))
+    assert exc.value.status_code == 422
 
 
 def test_api_does_not_modify_database(library_db):
