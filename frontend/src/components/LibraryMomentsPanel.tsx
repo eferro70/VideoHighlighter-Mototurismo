@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react"
-import { Check, Clock3, Plus, RefreshCw } from "lucide-react"
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
+import { Check, Clock3, Play, Plus, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { createVideoMoment, getVideoMoments, type LibraryMoment } from "@/lib/library-moments"
+import { SIDECAR_BASE } from "@/lib/api"
 
 type Props = { videoId: string; duration: number | null }
 
@@ -23,6 +24,9 @@ function timestamp(seconds: number): string {
 
 export function LibraryMomentsPanel({ videoId, duration }: Props) {
   const [moments, setMoments] = useState<LibraryMoment[]>([])
+  const [selectedMoment, setSelectedMoment] = useState<LibraryMoment | null>(null)
+  const [playerOpen, setPlayerOpen] = useState(false)
+  const playerRef = useRef<HTMLVideoElement>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
@@ -45,6 +49,15 @@ export function LibraryMomentsPanel({ videoId, duration }: Props) {
   }, [videoId])
 
   useEffect(() => { void refresh() }, [refresh])
+
+  useEffect(() => {
+    const player = playerRef.current
+    if (!player || !playerOpen || !selectedMoment || player.readyState < 1) return
+    player.currentTime = selectedMoment.start_seconds
+    void player.play().catch(() => {
+      setError("A reprodução automática foi bloqueada pelo navegador. Use o botão Play do player.")
+    })
+  }, [playerOpen, selectedMoment])
 
   const startValue = Number(start)
   const endValue = Number(end)
@@ -92,6 +105,49 @@ export function LibraryMomentsPanel({ videoId, duration }: Props) {
         </Button>
       </CardHeader>
       <CardContent className="space-y-4">
+        {playerOpen && (
+          <section className="space-y-2 rounded-md border p-3" aria-label="Reprodução do vídeo">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-medium">
+                {selectedMoment ? `Assistindo: ${selectedMoment.title || selectedMoment.category}` : "Vídeo completo"}
+              </p>
+              {selectedMoment && (
+                <Button type="button" size="sm" variant="outline" onClick={() => setSelectedMoment(null)}>
+                  Vídeo completo
+                </Button>
+              )}
+            </div>
+            <video
+              key={selectedMoment?.id ?? "full-video"}
+              ref={playerRef}
+              className="w-full rounded-md bg-black"
+              controls
+              playsInline
+              preload="metadata"
+              src={`${SIDECAR_BASE}/library/videos/${encodeURIComponent(videoId)}/stream`}
+              onLoadedMetadata={(event) => {
+                if (selectedMoment) {
+                  event.currentTarget.currentTime = selectedMoment.start_seconds
+                  void event.currentTarget.play().catch(() => {
+                    setError("A reprodução automática foi bloqueada pelo navegador. Use o botão Play do player.")
+                  })
+                }
+              }}
+              onTimeUpdate={(event) => {
+                if (selectedMoment && event.currentTarget.currentTime >= selectedMoment.end_seconds) {
+                  event.currentTarget.pause()
+                  event.currentTarget.currentTime = selectedMoment.end_seconds
+                }
+              }}
+              onError={() => setError("Não foi possível reproduzir o arquivo original deste vídeo.")}
+            />
+            {selectedMoment && (
+              <p className="text-xs text-muted-foreground">
+                Reprodução limitada ao trecho {timestamp(selectedMoment.start_seconds)}–{timestamp(selectedMoment.end_seconds)}.
+              </p>
+            )}
+          </section>
+        )}
         {error && <p role="alert" className="rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive">{error}</p>}
         {loading ? (
           <p className="text-sm text-muted-foreground">Carregando momentos…</p>
@@ -106,9 +162,14 @@ export function LibraryMomentsPanel({ videoId, duration }: Props) {
                   <p className="text-xs text-muted-foreground">{moment.category} · {timestamp(moment.start_seconds)}–{timestamp(moment.end_seconds)} · {moment.origin === "manual" ? "Manual" : moment.origin}</p>
                   {moment.description && <p className="mt-1 text-sm">{moment.description}</p>}
                 </div>
-                <span className="inline-flex items-center gap-1 rounded-full border px-2 py-1 text-xs text-muted-foreground">
-                  <Check className="size-3" /> Ativo
-                </span>
+                <div className="flex items-center gap-2">
+                  <Button type="button" size="sm" variant="outline" onClick={() => { setError(""); setSelectedMoment(moment); setPlayerOpen(true) }}>
+                    <Play className="mr-1 size-3" /> Assistir
+                  </Button>
+                  <span className="inline-flex items-center gap-1 rounded-full border px-2 py-1 text-xs text-muted-foreground">
+                    <Check className="size-3" /> Ativo
+                  </span>
+                </div>
               </li>
             ))}
           </ol>
