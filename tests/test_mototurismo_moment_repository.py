@@ -23,9 +23,12 @@ EVIDENCE = [
 
 
 def _snapshot(connection, tmp_path, snapshot_id="snapshot-one"):
-    video = VideoAssetRepository(connection).create(
-        "original.mp4", content_fingerprint="fingerprint", video_id="video-one"
-    )
+    video_repository = VideoAssetRepository(connection)
+    video = video_repository.get("video-one")
+    if video is None:
+        video = video_repository.create(
+            "original.mp4", content_fingerprint="fingerprint", video_id="video-one"
+        )
     payload = tmp_path / f"{snapshot_id}.json"
     payload.write_text(json.dumps({
         "snapshot_schema": "mototurismo-analysis/1",
