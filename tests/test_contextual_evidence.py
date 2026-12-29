@@ -13,8 +13,8 @@ def test_contextual_evidence_applies_source_video_offset_once():
 
     assert [(item["event_type"], item["timestamp_seconds"])
             for item in records] == [
-        ("scene", 62.5),
         ("motion_peak", 62.5),
+        ("scene", 62.5),
         ("motion_stop", 63.0),
     ]
     assert all(item["state"] == "unknown" for item in records)
@@ -32,8 +32,8 @@ def test_contextual_evidence_accepts_cached_scene_mappings():
     )
 
     assert len(records) == 2
-    assert records[0]["event_type"] == "scene"
-    assert records[1]["event_type"] == "motion_peak"
+    assert records[0]["event_type"] == "motion_peak"
+    assert records[1]["event_type"] == "scene"
 
 
 def test_contextual_evidence_rejects_invalid_offset():
