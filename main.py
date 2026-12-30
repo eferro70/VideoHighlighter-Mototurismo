@@ -743,8 +743,12 @@ class SignalRunWorker(QThread):
                     continue
 
                 if patch:
-                    aod.merge_into_cache(vp, patch, log=self.log.emit)
-                    done += 1
+                    if aod.merge_into_cache(vp, patch, log=self.log.emit):
+                        done += 1
+                    else:
+                        self.log.emit(
+                            f"⚠️ {name}: {self.kind} analysis completed, "
+                            "but its result was not persisted to cache")
 
             if self._cancel_flag.is_set():
                 self.log.emit("⏹️ On-demand run cancelled")
