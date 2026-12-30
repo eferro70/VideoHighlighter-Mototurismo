@@ -440,3 +440,187 @@ def test_exact_mode_can_always_offer_something():
                            video_duration=400, clip_time=10,
                            duration_mode="EXACT")
     assert swapped is not None and _total(swapped) == 10
+
+
+def test_exact_mode_fills_remainder_when_target_is_not_multiple_of_clip_time():
+    score = np.zeros(5)
+    segments = select_fixed_window_segments(
+        score,
+        video_duration=5,
+        clip_time=2,
+        target_duration=5,
+        duration_mode="EXACT",
+        coverage=0.0,
+    )
+
+    assert segments == [(0, 2), (2, 4), (4, 5)]
+    assert _total(segments) == 5
+
+
+def test_exact_mode_fills_fractional_budget_without_exceeding_video_duration():
+    score = np.zeros(6)
+    segments = select_fixed_window_segments(
+        score,
+        video_duration=5.5,
+        clip_time=2,
+        target_duration=5.25,
+        duration_mode="EXACT",
+        coverage=0.0,
+    )
+
+    assert _total(segments) == 5.25
+    assert all(0 <= start < end <= 5.5 for start, end in segments)
+    assert all(left[1] <= right[0] for left, right in zip(segments, segments[1:]))
+
+
+def test_exact_mode_respects_excluded_time_while_filling_partial_remainder():
+    score = np.zeros(7)
+    segments = select_fixed_window_segments(
+        score,
+        video_duration=6,
+        clip_time=2,
+        target_duration=5,
+        duration_mode="EXACT",
+        coverage=0.0,
+        exclude=[(4, 5)],
+    )
+
+    assert _total(segments) == 5
+    assert all(not (start < 5 and end > 4) for start, end in segments)
+    assert all(left[1] <= right[0] for left, right in zip(segments, segments[1:]))
+
+
+def test_exact_mode_fills_available_fragments_around_excluded_time():
+    score = np.zeros(6)
+    segments = select_fixed_window_segments(
+        score,
+        video_duration=6,
+        clip_time=2,
+        target_duration=3.5,
+        duration_mode="EXACT",
+        coverage=0.0,
+        exclude=[(1, 2), (4, 5)],
+    )
+
+    assert _total(segments) == 3.5
+    assert all(not (start < 2 and end > 1) for start, end in segments)
+    assert all(not (start < 5 and end > 4) for start, end in segments)
+    assert all(left[1] <= right[0] for left, right in zip(segments, segments[1:]))
+
+
+def test_exact_mode_fills_fractional_remainder_with_full_coverage():
+    score = np.zeros(5)
+    segments = select_fixed_window_segments(
+        score,
+        video_duration=5,
+        clip_time=2,
+        target_duration=4.5,
+        duration_mode="EXACT",
+        coverage=1.0,
+    )
+
+    assert _total(segments) == 4.5
+    assert all(left[1] <= right[0] for left, right in zip(segments, segments[1:]))
+
+
+def test_exact_mode_uses_fractional_space_after_exclusion():
+    segments = select_fixed_window_segments(
+        np.zeros(3),
+        video_duration=3,
+        clip_time=2,
+        target_duration=1.5,
+        duration_mode="EXACT",
+        coverage=0.0,
+        exclude=[(0, 1.5)],
+    )
+
+    assert segments == [(1.5, 3.0)]
+    assert _total(segments) == 1.5
+
+
+def test_exact_mode_fills_capacity_across_fractional_free_fragments():
+    excluded = [(0.5, 1.25), (2.5, 3.75), (5.5, 6.25)]
+    segments = select_fixed_window_segments(
+        np.zeros(8),
+        video_duration=8,
+        clip_time=2,
+        target_duration=5.25,
+        duration_mode="EXACT",
+        coverage=0.0,
+        exclude=excluded,
+    )
+
+    assert _total(segments) == 5.25
+    for start, end in segments:
+        assert all(not (start < excluded_end and end > excluded_start)
+                   for excluded_start, excluded_end in excluded)
+    assert all(left[1] <= right[0] for left, right in zip(segments, segments[1:]))
+
+
+def test_exact_mode_never_overlaps_fractional_segments_or_exclusions():
+    excluded = [(0.25, 0.75), (1.5, 1.875), (3.125, 3.5)]
+    segments = select_fixed_window_segments(
+        np.zeros(5),
+        video_duration=5,
+        clip_time=1,
+        target_duration=3.625,
+        duration_mode="EXACT",
+        coverage=0.0,
+        exclude=excluded,
+    )
+
+    assert _total(segments) == 3.625
+    assert all(left[1] <= right[0] for left, right in zip(segments, segments[1:]))
+    for start, end in segments:
+        assert all(not (start < excluded_end and end > excluded_start)
+                   for excluded_start, excluded_end in excluded)
+
+
+def test_max_fractional_bounds_match_historical_occupancy_result():
+    # Before the EXACT continuous-interval path, this MAX input returned
+    # [(0, 0.5)]; lock that result to guard compatibility.
+    segments = select_fixed_window_segments(
+        np.array([1.0, 2.0]),
+        video_duration=1.1,
+        clip_time=2,
+        target_duration=0.5,
+        duration_mode="MAX",
+        exclude=[(1.2, 1.8)],
+    )
+
+    assert segments == [(0, 0.5)]
+
+
+def test_exact_coverage_respects_midpoint_bucket_ceilings():
+    segments = select_fixed_window_segments(
+        np.zeros(10),
+        video_duration=10,
+        clip_time=2,
+        target_duration=5,
+        duration_mode="EXACT",
+        coverage=1.0,
+    )
+
+    by_bucket = [0.0, 0.0]
+    for start, end in segments:
+        midpoint = (start + end) / 2
+        bucket = min(1, int(midpoint / 10 * 2))
+        by_bucket[bucket] += end - start
+
+    assert _total(segments) == 5
+    assert by_bucket == [2.5, 2.5]
+
+
+def test_exact_mode_returns_only_available_capacity_when_budget_is_impossible():
+    segments = select_fixed_window_segments(
+        np.zeros(4),
+        video_duration=4,
+        clip_time=2,
+        target_duration=3,
+        duration_mode="EXACT",
+        coverage=0.0,
+        exclude=[(0, 1), (2, 4)],
+    )
+
+    assert segments == [(1.0, 2.0)]
+    assert _total(segments) == 1

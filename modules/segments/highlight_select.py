@@ -132,65 +132,231 @@ def select_fixed_window_segments(
         score, duration_mode=duration_mode, confidence_by_sec=confidence_by_sec
     )
 
-    segments: list[tuple[float, float]] = []
-    used_seconds: set[int] = set()
-    for start, end in exclude or ():
-        used_seconds.update(range(int(start), int(np.ceil(end))))
-
     buckets = bucket_count(clip_time=clip_time, target_duration=target_duration)
     ceiling = bucket_ceiling(
         coverage=coverage, clip_time=clip_time, target_duration=target_duration
     )
-    spent_per_bucket = [0.0] * buckets
+    if duration_mode != "EXACT":
+        # Keep MAX's historical integer-second occupancy and placement
+        # semantics unchanged, including their treatment of fractional bounds.
+        segments: list[tuple[float, float]] = []
+        used_seconds: set[int] = set()
+        spent_per_bucket = [0.0] * buckets
+        for start, end in exclude or ():
+            used_seconds.update(range(int(start), int(np.ceil(end))))
 
-    def bucket_of(sec: int) -> int:
-        if video_duration <= 0:
-            return 0
-        return min(buckets - 1, int(sec / video_duration * buckets))
+        def fill_max(*, respect_ceiling: bool) -> None:
+            for sec in ranked:
+                sec = int(sec)
+                if sec in used_seconds:
+                    continue
 
-    def fill(*, respect_ceiling: bool) -> None:
-        for sec in ranked:
-            sec = int(sec)
-            if sec in used_seconds:
+                bucket = (
+                    0 if video_duration <= 0
+                    else min(buckets - 1, int(sec / video_duration * buckets))
+                )
+                start = max(0, sec - clip_time // 2)
+                end = min(video_duration, start + clip_time)
+                if end - start < clip_time and start > 0:
+                    start = max(0, end - clip_time)
+
+                if any(
+                    occupied in used_seconds
+                    for occupied in range(int(start), int(end))
+                ):
+                    continue
+
+                remaining = target_duration - sum(e - s for s, e in segments)
+                if remaining <= 0:
+                    return
+                if end - start > remaining:
+                    end = start + remaining
+
+                if respect_ceiling and spent_per_bucket[bucket] + (end - start) > ceiling:
+                    continue
+
+                segments.append((start, end))
+                spent_per_bucket[bucket] += end - start
+                used_seconds.update(range(int(start), int(end)))
+                if sum(e - s for s, e in segments) >= target_duration:
+                    return
+
+        fill_max(respect_ceiling=True)
+        if sum(e - s for s, e in segments) < target_duration:
+            fill_max(respect_ceiling=False)
+        segments.sort(key=lambda segment: segment[0])
+        return segments
+
+    if video_duration <= 0 or clip_time <= 0 or target_duration <= 0:
+        return []
+
+    def merge_intervals(
+        intervals: Sequence[tuple[float, float]],
+    ) -> list[tuple[float, float]]:
+        merged: list[tuple[float, float]] = []
+        for start, end in sorted(intervals):
+            if end <= start:
                 continue
+            if merged and start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+            else:
+                merged.append((start, end))
+        return merged
 
-            bucket = bucket_of(sec)
+    blocked = merge_intervals(
+        [
+            (max(0.0, float(start)), min(video_duration, float(end)))
+            for start, end in (exclude or ())
+        ]
+    )
+    segments: list[tuple[float, float]] = []
+    spent_per_bucket = [0.0] * buckets
+    epsilon = 1e-10
 
-            # Centre the window on the peak second, then slide it back inside
-            # the video if centring pushed it past the end.
+    def bucket_of_midpoint(start: float, end: float) -> int:
+        midpoint = (start + end) / 2
+        return min(buckets - 1, int(midpoint / video_duration * buckets))
+
+    def free_intervals() -> list[tuple[float, float]]:
+        occupied = merge_intervals([*blocked, *segments])
+        free: list[tuple[float, float]] = []
+        cursor = 0.0
+        for start, end in occupied:
+            if start > cursor:
+                free.append((cursor, start))
+            cursor = max(cursor, end)
+        if cursor < video_duration:
+            free.append((cursor, video_duration))
+        return free
+
+    def place(
+        start: float,
+        limit_end: float,
+        remaining: float,
+        *,
+        respect_ceiling: bool,
+    ) -> tuple[float, float, int] | None:
+        length = min(float(clip_time), limit_end - start, remaining)
+        if length <= epsilon:
+            return None
+        if not respect_ceiling:
+            end = min(start + length, limit_end)
+            return start, end, bucket_of_midpoint(start, end)
+
+        for _ in range(buckets + 2):
+            end = min(start + length, limit_end)
+            bucket = bucket_of_midpoint(start, end)
+            room = ceiling - spent_per_bucket[bucket]
+            if room <= epsilon:
+                return None
+            if end - start <= room + epsilon:
+                return start, end, bucket
+            length = min(length, room)
+        return None
+
+    def add(segment: tuple[float, float, int]) -> None:
+        start, end, bucket = segment
+        segments.append((start, end))
+        spent_per_bucket[bucket] += end - start
+
+    def fill_ranked(*, respect_ceiling: bool) -> None:
+        for sec_value in ranked:
+            remaining = target_duration - sum(e - s for s, e in segments)
+            if remaining <= epsilon:
+                return
+
+            sec = int(sec_value)
             start = max(0, sec - clip_time // 2)
             end = min(video_duration, start + clip_time)
             if end - start < clip_time and start > 0:
                 start = max(0, end - clip_time)
 
-            if any(s in used_seconds for s in range(int(start), int(end))):
-                continue
+            options = []
+            free = free_intervals()
+            candidate_gap = next(
+                (
+                    (free_start, free_end)
+                    for free_start, free_end in free
+                    if free_start <= start and free_end >= end
+                ),
+                None,
+            )
+            if candidate_gap is not None:
+                candidate = place(
+                    float(start),
+                    float(end),
+                    remaining,
+                    respect_ceiling=respect_ceiling,
+                )
+                if candidate is not None:
+                    options.append(candidate)
+            else:
+                # The ranked window is blocked. Use a contiguous free
+                # fragment that it touches, extending to the full available
+                # gap instead of truncating at the candidate window edge.
+                for free_start, free_end in free:
+                    if free_end <= start or free_start >= end:
+                        continue
+                    length = min(
+                        float(clip_time),
+                        remaining,
+                        free_end - free_start,
+                    )
+                    candidate_start = max(
+                        free_start,
+                        min(max(float(sec), free_start), free_end - length),
+                    )
+                    candidate = place(
+                        candidate_start,
+                        free_end,
+                        remaining,
+                        respect_ceiling=respect_ceiling,
+                    )
+                    if candidate is not None:
+                        options.append(candidate)
+            if options:
+                add(max(options, key=lambda segment: segment[1] - segment[0]))
 
+    def fill_free(*, respect_ceiling: bool) -> None:
+        while target_duration - sum(e - s for s, e in segments) > epsilon:
             remaining = target_duration - sum(e - s for s, e in segments)
-            if remaining <= 0:
+            options: list[tuple[float, float, int]] = []
+            for free_start, free_end in free_intervals():
+                max_length = min(float(clip_time), remaining, free_end - free_start)
+                starts = [free_start, free_end - max_length]
+                if respect_ceiling:
+                    for boundary_index in range(1, buckets):
+                        boundary = video_duration * boundary_index / buckets
+                        starts.extend((
+                            max(free_start, boundary - max_length / 2),
+                            max(free_start, boundary),
+                        ))
+                for start in sorted(set(starts)):
+                    start = max(free_start, start)
+                    if start < free_start - epsilon or start >= free_end - epsilon:
+                        continue
+                    candidate = place(
+                        start,
+                        free_end,
+                        remaining,
+                        respect_ceiling=respect_ceiling,
+                    )
+                    if candidate is not None:
+                        options.append(candidate)
+            if not options:
                 return
-            if end - start > remaining:
-                end = start + remaining
+            add(max(options, key=lambda segment: segment[1] - segment[0]))
 
-            if respect_ceiling and spent_per_bucket[bucket] + (end - start) > ceiling:
-                continue
+    # Preserve score/confidence preference, then use otherwise stranded gaps.
+    # Both attempts first enforce bucket ceilings; only the final two passes
+    # may exceed a ceiling to meet EXACT's requested duration.
+    fill_ranked(respect_ceiling=True)
+    fill_free(respect_ceiling=True)
+    if target_duration - sum(e - s for s, e in segments) > epsilon:
+        fill_ranked(respect_ceiling=False)
+        fill_free(respect_ceiling=False)
 
-            segments.append((start, end))
-            spent_per_bucket[bucket] += end - start
-            used_seconds.update(range(int(start), int(end)))
-
-            if sum(e - s for s, e in segments) >= target_duration:
-                return
-
-    fill(respect_ceiling=True)
-    # Buckets can run out of candidates before the budget does — most obviously
-    # in EXACT mode, which must reach its target however the score is shaped.
-    # Whatever the capped pass could not place is placed by the ranking alone.
-    if sum(e - s for s, e in segments) < target_duration:
-        fill(respect_ceiling=False)
-
-    segments.sort(key=lambda seg: seg[0])
-    return segments
+    return sorted(segments, key=lambda segment: segment[0])
 
 
 def swap_segment(
