@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from modules import i18n
 from modules.system.app_paths import resource_path
 from modules.segments.simple_run import SIMPLE_LENGTHS, idle_status_text, is_video_path
+from modules.system.path_utils import normalize_qt_local_path, path_basename
 from modules.ui.collapsible import CollapsibleSection
 from modules.ui.theme import DARK
 from version import __build_date__, __edition__, __version__
@@ -134,7 +135,7 @@ class DropZone(QFrame):
         The file list under the zone is easy to miss; the zone is what the
         user just interacted with, so that is where "yes, it landed" belongs.
         """
-        names = [os.path.basename(p) for p in paths if p]
+        names = [path_basename(p) for p in paths if p]
         if not names:
             self._title.setText(i18n.t("Drop a video here"))
             self._hint.setText(i18n.t("or click to choose a file  ·  mp4, mov, mkv, avi"))
@@ -172,7 +173,7 @@ def _video_urls(mime) -> list[str]:
         return []
     out = []
     for url in mime.urls():
-        path = url.toLocalFile()
+        path = normalize_qt_local_path(url.toLocalFile())
         if path and is_video_path(path):
             out.append(path)
     return out

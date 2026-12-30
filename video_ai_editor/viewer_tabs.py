@@ -21,6 +21,8 @@ from typing import List, Optional
 from PySide6.QtCore import QSettings, Qt, Signal
 from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget
 
+from modules.system.path_utils import path_basename
+
 GEOMETRY_KEY = "viewer_tabs/geometry"
 
 
@@ -97,7 +99,7 @@ class ViewerTabs(QMainWindow):
         if i < 0:
             viewer.setWindowFlags(Qt.WindowType.Widget)
             path = str(getattr(viewer, "video_path", "") or "")
-            i = self.tabs.addTab(viewer, _short(os.path.basename(path) or "Video"))
+            i = self.tabs.addTab(viewer, _short(path_basename(path) or "Video"))
             self.tabs.setTabToolTip(i, path)
         self.tabs.setCurrentIndex(i)
         viewer.show()

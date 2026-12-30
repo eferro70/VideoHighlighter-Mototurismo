@@ -134,6 +134,10 @@ def test_drop_zone_shows_the_filename_once_loaded():
         assert zone._title.text() == "Loaded: talk.mp4"
         zone.set_loaded([r"C:\a.mp4", r"C:\b.mov"])
         assert zone._title.text() == "Loaded: 2 videos"
+        zone.set_loaded(["/tmp/clips/a.mp4"])
+        assert zone._title.text() == "Loaded: a.mp4"
+        zone.set_loaded([r"/tmp/clips\literal.mp4"])
+        assert zone._title.text() == r"Loaded: clips\literal.mp4"
         zone.set_loaded([])
         assert zone._title.text() == "Drop a video here"
     finally:

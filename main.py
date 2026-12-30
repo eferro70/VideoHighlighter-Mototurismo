@@ -7649,7 +7649,8 @@ class VideoHighlighterGUI(QWidget):
 
     @staticmethod
     def _viewer_key(video_path):
-        return os.path.normcase(os.path.abspath(str(video_path or "")))
+        from modules.system.path_utils import path_comparison_key
+        return path_comparison_key(str(video_path or ""))
 
     def _viewer_for(self, video_path):
         """The viewer already built for ``video_path`` (a tab, or closed and

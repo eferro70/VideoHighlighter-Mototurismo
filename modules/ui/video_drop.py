@@ -20,6 +20,7 @@ from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QListWidget
 
 from modules.segments.simple_run import is_video_path
+from modules.system.path_utils import normalize_qt_local_path
 from modules.ui.theme import DARK
 
 
@@ -29,7 +30,7 @@ def video_paths(mime) -> List[str]:
         return []
     out = []
     for url in mime.urls():
-        path = url.toLocalFile()
+        path = normalize_qt_local_path(url.toLocalFile())
         if path and is_video_path(path):
             out.append(path)
     return out
