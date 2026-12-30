@@ -64,7 +64,7 @@ def _current_moment_schema_state(connection: sqlite3.Connection) -> str:
         if row["name"] in expected_types
     }
     conflicts = sorted(
-        (name, expected, actual)
+        (name, expected, existing_types[name])
         for name, expected in expected_types.items()
         if name in existing_types and existing_types[name] != expected
     )
