@@ -53,14 +53,36 @@ _CURRENT_V8_MOMENT_SCHEMA_OBJECTS = frozenset({
 
 def _current_moment_schema_state(connection: sqlite3.Connection) -> str:
     """Return absent/complete, rejecting a partial or conflicting v8 schema."""
-    existing = {
-        (row["type"], row["name"])
-        for row in connection.execute(
-            "SELECT type, name FROM sqlite_master "
-            "WHERE type IN ('table', 'index', 'trigger')"
-        )
+    expected_types = {
+        name: kind for kind, name in _CURRENT_V8_MOMENT_SCHEMA_OBJECTS
     }
-    present = existing & _CURRENT_V8_MOMENT_SCHEMA_OBJECTS
+    existing_types = {
+        row["name"]: row["type"]
+        for row in connection.execute(
+            "SELECT type, name FROM sqlite_master"
+        )
+        if row["name"] in expected_types
+    }
+    conflicts = sorted(
+        (name, expected, actual)
+        for name, expected in expected_types.items()
+        if name in existing_types and existing_types[name] != expected
+    )
+    if conflicts:
+        description = ", ".join(
+            f"{actual} {name} (expected {expected})"
+            for name, expected, actual in conflicts
+        )
+        raise MigrationError(
+            "Legacy v8 history conflicts with current moment schema "
+            f"object types: {description}"
+        )
+
+    present = {
+        (kind, name)
+        for name, kind in expected_types.items()
+        if existing_types.get(name) == kind
+    }
     if not present:
         return "absent"
     missing = sorted(_CURRENT_V8_MOMENT_SCHEMA_OBJECTS - present)

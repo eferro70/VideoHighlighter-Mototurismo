@@ -314,6 +314,33 @@ def test_legacy_v8_record_detects_current_schema_before_v9_is_recorded(tmp_path)
         ).fetchone()[0] == 1
 
 
+def test_legacy_v8_record_rejects_wrong_type_schema_name_collision(tmp_path):
+    path = tmp_path / "legacy-v8-view-name-collision.sqlite3"
+    _create_legacy_editorial_library_database(path, tmp_path)
+
+    connection = sqlite3.connect(path)
+    try:
+        # A view named moments must not be mistaken for an absent schema.
+        connection.execute("CREATE VIEW moments AS SELECT 1 AS id")
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(MigrationError, match="object types: view moments"):
+        connect_database(path)
+
+    connection = sqlite3.connect(path)
+    try:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 9"
+        ).fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT type FROM sqlite_master WHERE name = 'moments'"
+        ).fetchone()[0] == "view"
+    finally:
+        connection.close()
+
+
 def test_legacy_v8_record_rejects_partial_current_moment_schema(tmp_path):
     path = tmp_path / "legacy-v8-partial-current-schema.sqlite3"
     _create_legacy_editorial_library_database(path, tmp_path)
