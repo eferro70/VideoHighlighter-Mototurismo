@@ -278,7 +278,7 @@ def detect_shots(video_path: str,
            "-i", video_path, "-map", "0:v:0", "-an", "-sn",
            # Every frame the file holds, once: no frames dropped or doubled
            # to fit a constant rate.
-           "-fps_mode", "passthrough",
+           "-vsync", "0",
            "-vf", scale,
            "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
