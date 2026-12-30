@@ -57,6 +57,9 @@ transcript:
   model: base
   source_lang: en
   search_keywords: []
+  # Opt-in rules: event_type -> phrases containing at least two words.
+  # Example: {fire: ["vehicle on fire", "flames coming from"]}
+  event_rules: {}
 subtitles:
   enabled: false
   source_lang: en

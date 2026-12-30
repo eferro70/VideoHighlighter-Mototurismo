@@ -20,6 +20,19 @@ sidecar (see packaging/).
 
 from __future__ import annotations
 
+from dataclasses import asdict
+import mimetypes
+from pathlib import Path
+
+from fastapi import HTTPException
+from fastapi.responses import FileResponse
+
+from modules.mototurismo.library.database import connect_database, connect_database_readonly
+from modules.mototurismo.library.paths import database_path
+from modules.mototurismo.library.repositories.video_assets import VideoAssetRepository
+from modules.mototurismo.library.service import LibraryService
+from modules.mototurismo.moments.service import MomentService
+
 import argparse
 import asyncio
 import multiprocessing as mp
@@ -42,7 +55,7 @@ from modules.system import hf_mirror  # noqa: E402
 
 hf_mirror.apply()
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -53,6 +66,10 @@ from sidecar import worker
 
 @asynccontextmanager
 async def lifespan(_app: "FastAPI"):
+    # Apply and validate the library schema before readonly API connections
+    # begin serving requests. Close the writable migration connection at once.
+    with closing(connect_database()):
+        pass
     # Capture the serving event loop so worker threads can dispatch events even
     # before any WebSocket has connected.
     manager.loop = asyncio.get_running_loop()
@@ -67,6 +84,22 @@ async def lifespan(_app: "FastAPI"):
 
 
 app = FastAPI(title="VideoHighlighter Sidecar", version="1.0.0", lifespan=lifespan)
+
+
+class MomentRevisionRequest(BaseModel):
+    """Human edits applied as a new immutable moment version."""
+
+    actor: str = "user"
+    start_seconds: float | None = None
+    end_seconds: float | None = None
+    title: str | None = None
+    categories: list[dict[str, str]] | None = None
+
+
+class MomentReviewRequest(BaseModel):
+    """Actor recorded for an explicit human review decision."""
+
+    actor: str = "user"
 
 # The frontend is served from a Tauri custom scheme / localhost dev server; allow
 # any origin since we only ever bind to loopback.
@@ -628,6 +661,234 @@ async def start_combine(req: CombineRequest) -> dict:
         return {"ok": False, "error": str(exc)}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
+
+# ── Read-only Mototurismo library API ─────────────────────────────────────
+
+def _library_query(callback):
+    """Run a library query using a read-only connection."""
+    connection = connect_database_readonly(database_path())
+    try:
+        return callback(LibraryService(connection))
+    finally:
+        connection.close()
+
+
+def _library_snapshot_dict(snapshot) -> dict | None:
+    """Expose safe snapshot metadata without storage paths or checksums."""
+    if snapshot is None:
+        return None
+
+    return {
+        "id": snapshot.id,
+        "video_id": snapshot.video_id,
+        "parent_snapshot_id": snapshot.parent_snapshot_id,
+        "schema_version": snapshot.schema_version,
+        "pipeline_version": snapshot.pipeline_version,
+        "created_at": snapshot.created_at,
+        "completed_at": snapshot.completed_at,
+        "source_fingerprint": snapshot.source_fingerprint,
+        "analysis_key": snapshot.analysis_key,
+        "parameters": dict(snapshot.parameters),
+        "model_versions": dict(snapshot.model_versions),
+        "device": snapshot.device,
+        "coverage": dict(snapshot.coverage),
+        "status": snapshot.status,
+        "validation_state": snapshot.validation_state,
+        "scope_kind": snapshot.scope_kind,
+        "coverage_run_id": snapshot.coverage_run_id,
+    }
+
+
+@app.get("/library/trips")
+async def library_list_trips() -> dict:
+    trips = _library_query(lambda service: service.list_trips())
+    return {"trips": [asdict(trip) for trip in trips]}
+
+
+@app.get("/library/trips/{trip_id}")
+async def library_get_trip(trip_id: str) -> dict:
+    trip = _library_query(lambda service: service.get_trip(trip_id))
+    if trip is None:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"trip": asdict(trip)}
+
+
+@app.get("/library/trips/{trip_id}/videos")
+async def library_list_trip_videos(trip_id: str) -> dict:
+    def query(service):
+        if service.get_trip(trip_id) is None:
+            raise HTTPException(status_code=404, detail="Trip not found")
+        return service.list_trip_videos(trip_id)
+
+    videos = _library_query(query)
+    return {"videos": [asdict(video) for video in videos]}
+
+
+@app.get("/library/videos/unorganized")
+async def library_list_unorganized_videos() -> dict:
+    videos = _library_query(
+        lambda service: service.list_unorganized_videos()
+    )
+    return {"videos": [asdict(video) for video in videos]}
+
+
+@app.get("/library/videos/{video_id}/stream")
+async def library_stream_video(video_id: str) -> FileResponse:
+    asset = _library_query(
+        lambda service: VideoAssetRepository(service.connection).get(video_id)
+    )
+    if asset is None:
+        raise HTTPException(status_code=404, detail="Video not found")
+
+    path = Path(asset.original_path)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Video file not found")
+
+    media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    return FileResponse(path, media_type=media_type)
+
+
+@app.get("/library/videos/{video_id}")
+async def library_get_video(video_id: str) -> dict:
+    details = _library_query(
+        lambda service: service.get_video_details(video_id)
+    )
+    if details is None:
+        raise HTTPException(status_code=404, detail="Video not found")
+
+    return {
+        "video": asdict(details["video"]),
+        "analysis_status": details["analysis_status"],
+        "snapshot": _library_snapshot_dict(details["snapshot"]),
+        "analysis_payload": details["analysis_payload"],
+    }
+
+
+# ── Mototurismo moment review API ─────────────────────────────────────────
+
+def _library_mutation(callback):
+    """Run a moment mutation with the migrated, writable library connection."""
+    connection = connect_database(database_path())
+    try:
+        return callback(MomentService(connection))
+    finally:
+        connection.close()
+
+
+def _moment_dict(service: MomentService, moment, *, include_history: bool = False) -> dict:
+    """Serialize a moment and its current review material without storage paths."""
+    version = service.get_current_version(moment.id)
+    result = asdict(moment)
+    if version is None:
+        result.update({"current_version": None, "categories": [], "evidence": []})
+    else:
+        result.update({
+            "current_version": asdict(version),
+            "categories": [asdict(item) for item in service.list_categories(version.id)],
+            "evidence": [
+                {**asdict(item), "details": item.details}
+                for item in service.list_evidence(version.id)
+            ],
+        })
+        for item in result["evidence"]:
+            item.pop("details_json", None)
+    if include_history:
+        result["history"] = [asdict(item) for item in service.list_history(moment.id)]
+        result["versions"] = [asdict(item) for item in service.list_versions(moment.id)]
+    return result
+
+
+def _mutate_moment(moment_id: str, operation):
+    def mutate(service: MomentService):
+        if service.get(moment_id) is None:
+            raise HTTPException(status_code=404, detail="Moment not found")
+        try:
+            moment = operation(service)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"moment": _moment_dict(service, moment, include_history=True)}
+
+    return _library_mutation(mutate)
+
+
+@app.get("/library/videos/{video_id}/moments")
+async def library_list_video_moments(
+    video_id: str, review_status: str | None = None
+) -> dict:
+    def query(service):
+        if service.connection.execute(
+            "SELECT 1 FROM video_assets WHERE id = ?", (video_id,)
+        ).fetchone() is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        moments = service.list_for_video(video_id, review_status=review_status)
+        return {"moments": [_moment_dict(service, item) for item in moments]}
+
+    try:
+        return _library_mutation_read(query)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _library_mutation_read(callback):
+    """Run a read query that needs MomentService on a read-only connection."""
+    connection = connect_database_readonly(database_path())
+    try:
+        return callback(MomentService(connection))
+    finally:
+        connection.close()
+
+
+@app.get("/library/moments/{moment_id}")
+async def library_get_moment(moment_id: str) -> dict:
+    def query(service):
+        moment = service.get(moment_id)
+        if moment is None:
+            raise HTTPException(status_code=404, detail="Moment not found")
+        return {"moment": _moment_dict(service, moment, include_history=True)}
+
+    return _library_mutation_read(query)
+
+
+@app.patch("/library/moments/{moment_id}")
+async def library_revise_moment(
+    moment_id: str, request: MomentRevisionRequest
+) -> dict:
+    changes = (
+        request.model_dump(exclude_unset=True)
+        if hasattr(request, "model_dump")
+        else request.dict(exclude_unset=True)
+    )
+    actor = changes.pop("actor", "user")
+    return _mutate_moment(
+        moment_id, lambda service: service.revise(moment_id, actor=actor, **changes)
+    )
+
+
+@app.post("/library/moments/{moment_id}/approve")
+async def library_approve_moment(
+    moment_id: str, request: MomentReviewRequest
+) -> dict:
+    return _mutate_moment(
+        moment_id, lambda service: service.approve(moment_id, actor=request.actor)
+    )
+
+
+@app.post("/library/moments/{moment_id}/reject")
+async def library_reject_moment(
+    moment_id: str, request: MomentReviewRequest
+) -> dict:
+    return _mutate_moment(
+        moment_id, lambda service: service.reject(moment_id, actor=request.actor)
+    )
+
+
+@app.post("/library/moments/{moment_id}/reopen")
+async def library_reopen_moment(
+    moment_id: str, request: MomentReviewRequest
+) -> dict:
+    return _mutate_moment(
+        moment_id, lambda service: service.reopen(moment_id, actor=request.actor)
+    )
 
 
 # ── Camera cards, script, music, and the auto pipeline ────────────────────
@@ -1437,15 +1698,31 @@ def _load_label_json(path: str) -> list[str]:
 
 
 @app.get("/labels/objects")
-async def get_object_labels(yolo_type: str = "standard") -> dict:
+async def get_object_labels(yolo_type: str = "standard",
+                            yolo_custom_model_path: str = "") -> dict:
     """Object vocabulary. Mirrors open_object_label_selector: the source depends
-    on the detector type (standard COCO vs custom keypoints vs both)."""
-    from modules.system.app_paths import custom_keypoint_names, data_file
+    on the detector type (standard COCO vs custom model vs both)."""
+    from modules.system.app_paths import (
+        custom_keypoint_names, data_file, object_model_names,
+    )
 
     try:
-        coco = _load_label_json(data_file("yolo_objects_labels.json"))
         if yolo_type == "custom":
-            return {"ok": True, "labels": custom_keypoint_names(), "source": "custom"}
+            try:
+                model_exists = bool(yolo_custom_model_path) and os.path.isfile(
+                    yolo_custom_model_path
+                )
+            except (OSError, TypeError, ValueError):
+                model_exists = False
+            if not model_exists:
+                return {"ok": True, "labels": [], "source": "custom"}
+            return {
+                "ok": True,
+                "labels": object_model_names(yolo_custom_model_path),
+                "source": "custom",
+            }
+
+        coco = _load_label_json(data_file("yolo_objects_labels.json"))
         if yolo_type == "mixed":
             return {"ok": True, "labels": custom_keypoint_names() + coco,
                     "source": "mixed"}

@@ -363,11 +363,16 @@ export async function setFaceAvoid(
 }
 
 /** Object vocabulary; source depends on the configured detector type. */
-export async function getObjectLabels(yoloType = "standard"): Promise<string[]> {
+export async function getObjectLabels(
+  yoloType = "standard",
+  customModelPath = "",
+): Promise<string[]> {
   try {
-    const res = await fetch(
-      `${SIDECAR_BASE}/labels/objects?yolo_type=${encodeURIComponent(yoloType)}`,
-    )
+    const params = new URLSearchParams({
+      yolo_type: yoloType,
+      yolo_custom_model_path: customModelPath,
+    })
+    const res = await fetch(`${SIDECAR_BASE}/labels/objects?${params}`)
     return (await res.json()).labels ?? []
   } catch {
     return []
@@ -891,3 +896,235 @@ export function openEventSocket(onEvent: (e: RunEvent) => void): WebSocket {
   }
   return ws
 }
+
+// ── Read-only Mototurismo library API ────────────────────────────────────
+
+export interface LibraryTrip {
+  id: string
+  name: string
+  date_start: string | null
+  date_end: string | null
+  notes: string
+  created_at: string
+  updated_at: string
+}
+
+export interface LibraryVideo {
+  id: string
+  trip_id: string | null
+  original_path: string
+  display_name: string
+  duration: number | null
+  fps: number | null
+  width: number | null
+  height: number | null
+  file_size: number | null
+  mtime_ns: number | null
+  content_fingerprint: string | null
+  active_snapshot_id: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface LibrarySnapshot {
+  id: string
+  video_id: string
+  parent_snapshot_id: string | null
+  schema_version: string
+  pipeline_version: string
+  created_at: string
+  completed_at: string | null
+  source_fingerprint: string
+  analysis_key: string
+  parameters: Record<string, unknown>
+  model_versions: Record<string, unknown>
+  device: string | null
+  coverage: Record<string, unknown>
+  status: string
+  validation_state: string
+  scope_kind: string | null
+  coverage_run_id: string | null
+}
+
+export type LibraryAnalysisStatus =
+  | "not_analyzed"
+  | "available"
+  | "invalid"
+  | "unavailable"
+
+export interface LibraryVideoDetails {
+  video: LibraryVideo
+  analysis_status: LibraryAnalysisStatus
+  snapshot: LibrarySnapshot | null
+  analysis_payload: Record<string, unknown> | null
+}
+
+async function libraryGet<T>(path: string): Promise<T> {
+  const res = await fetch(`${SIDECAR_BASE}${path}`)
+
+  if (!res.ok) {
+    throw new Error(`library ${res.status}: ${path}`)
+  }
+
+  return res.json() as Promise<T>
+}
+
+export async function getLibraryTrips(): Promise<{
+  trips: LibraryTrip[]
+}> {
+  return libraryGet("/library/trips")
+}
+
+export async function getLibraryTrip(
+  tripId: string,
+): Promise<{ trip: LibraryTrip }> {
+  return libraryGet(`/library/trips/${encodeURIComponent(tripId)}`)
+}
+
+export async function getLibraryTripVideos(
+  tripId: string,
+): Promise<{ videos: LibraryVideo[] }> {
+  return libraryGet(
+    `/library/trips/${encodeURIComponent(tripId)}/videos`,
+  )
+}
+
+export async function getUnorganizedLibraryVideos(): Promise<{
+  videos: LibraryVideo[]
+}> {
+  return libraryGet("/library/videos/unorganized")
+}
+
+export async function getLibraryVideo(
+  videoId: string,
+): Promise<LibraryVideoDetails> {
+  return libraryGet(
+    `/library/videos/${encodeURIComponent(videoId)}`,
+  )
+}
+
+export function getLibraryVideoStreamUrl(videoId: string): string {
+  return `${SIDECAR_BASE}/library/videos/${encodeURIComponent(videoId)}/stream`
+}
+
+
+// ── Mototurismo library and human moment review ──────────────────────────
+
+export interface LibraryMomentVersion {
+  id: string
+  moment_id: string
+  video_id: string
+  snapshot_id: string
+  version_number: number
+  observed_start_seconds: number
+  observed_end_seconds: number
+  suggested_start_seconds: number
+  suggested_end_seconds: number
+  current_start_seconds: number
+  current_end_seconds: number
+  suggested_title: string
+  current_title: string
+  detector_confidence: number | null
+  evidence_strength: number | null
+  confidence_band: "high" | "intermediate" | "low"
+  created_at: string
+}
+
+export interface LibraryMomentCategory {
+  id: number
+  moment_version_id: string
+  category: string
+  role: "primary" | "secondary"
+}
+
+export interface LibraryMomentEvidence {
+  id: number
+  moment_version_id: string
+  snapshot_id: string
+  event_type: string
+  source: string
+  timestamp_seconds: number
+  state: "present" | "occluded" | "absent" | "unknown"
+  confidence: number | null
+  details: Record<string, unknown>
+}
+
+export interface LibraryMoment {
+  id: string
+  video_id: string
+  current_version_id: string | null
+  review_status: "pending_review" | "approved" | "rejected"
+  created_at: string
+  updated_at: string
+  current_version?: LibraryMomentVersion | null
+}
+
+export interface LibraryMomentHistory {
+  id: number
+  moment_id: string
+  moment_version_id: string | null
+  action: string
+  before_json: string | null
+  after_json: string | null
+  actor: string
+  created_at: string
+}
+
+export interface LibraryMomentDetail extends LibraryMoment {
+  current_version: LibraryMomentVersion | null
+  categories: LibraryMomentCategory[]
+  evidence: LibraryMomentEvidence[]
+  history: LibraryMomentHistory[]
+  versions: LibraryMomentVersion[]
+}
+
+async function libraryRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${SIDECAR_BASE}${path}`, init)
+  const payload = await response.json()
+  if (!response.ok) {
+    const detail = payload?.detail
+    throw new Error(typeof detail === "string" ? detail : `Library request failed (${response.status})`)
+  }
+  return payload as T
+}
+
+export async function getVideoMoments(videoId: string): Promise<{ moments: LibraryMoment[] }> {
+  return libraryRequest(`/library/videos/${encodeURIComponent(videoId)}/moments`)
+}
+
+export async function getMoment(momentId: string): Promise<{ moment: LibraryMomentDetail }> {
+  return libraryRequest(`/library/moments/${encodeURIComponent(momentId)}`)
+}
+
+export interface MomentRevisionInput {
+  start_seconds?: number
+  end_seconds?: number
+  title?: string
+  categories?: { category: string; role: "primary" | "secondary" }[]
+}
+
+export async function reviseMoment(
+  momentId: string,
+  changes: MomentRevisionInput,
+): Promise<{ moment: LibraryMomentDetail }> {
+  return libraryRequest(`/library/moments/${encodeURIComponent(momentId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ actor: "user", ...changes }),
+  })
+}
+
+async function reviewMoment(
+  momentId: string,
+  action: "approve" | "reject" | "reopen",
+): Promise<{ moment: LibraryMomentDetail }> {
+  return libraryRequest(`/library/moments/${encodeURIComponent(momentId)}/${action}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ actor: "user" }),
+  })
+}
+
+export const approveMoment = (momentId: string) => reviewMoment(momentId, "approve")
+export const rejectMoment = (momentId: string) => reviewMoment(momentId, "reject")
+export const reopenMoment = (momentId: string) => reviewMoment(momentId, "reopen")

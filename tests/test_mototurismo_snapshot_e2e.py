@@ -225,12 +225,100 @@ def test_real_pipeline_cache_snapshot_survives_database_restart(
         "scenes": [{"start": 0.0, "end": duration}],
         "motion_events": [3.0],
         "motion_peaks": [4.0],
+        "event_timeline": {
+            "schema": "mototurismo-event-timeline/1",
+            "max_gap_seconds": 2.0,
+            "observations": [
+                {"event_type": "fire", "timestamp_seconds": 3.0, "state": "present", "source": "object_detector", "confidence": 0.94},
+                {"event_type": "fire", "timestamp_seconds": 3.5, "state": "unknown", "source": "object_detector", "confidence": None},
+                {"event_type": "fire", "timestamp_seconds": 4.0, "state": "present", "source": "object_detector", "confidence": 0.88},
+            ],
+            "contextual_evidence": [
+                {
+                    "event_type": "audio_peak",
+                    "source": "audio_peak_detection",
+                    "timestamp_seconds": 3.25,
+                    "state": "unknown",
+                    "confidence": None,
+                    "contextual_only": True,
+                    "signal": "audio_peak",
+                },
+                {
+                    "event_type": "loudness_burst",
+                    "source": "loudness_analysis",
+                    "timestamp_seconds": 3.5,
+                    "state": "unknown",
+                    "confidence": None,
+                    "contextual_only": True,
+                    "signal": "loudness_burst",
+                    "context_start_seconds": 2.5,
+                    "context_end_seconds": 4.5,
+                    "z_score": 2.7,
+                    "runs": 2,
+                },
+                {
+                    "event_type": "motion_peak",
+                    "source": "motion_analysis",
+                    "timestamp_seconds": 4.0,
+                    "state": "unknown",
+                    "confidence": None,
+                    "contextual_only": True,
+                    "signal": "motion_peak",
+                },
+                {
+                    "event_type": "scene",
+                    "source": "scene_detection",
+                    "timestamp_seconds": 6.0,
+                    "state": "unknown",
+                    "confidence": None,
+                    "contextual_only": True,
+                    "scene_start_seconds": 0.0,
+                    "scene_end_seconds": 12.0,
+                },
+            ],
+            "candidates": [
+                {
+                    "event_type": "fire",
+                    "source": "object_detector",
+                    "observations": [
+                        {"event_type": "fire", "timestamp_seconds": 3.0, "state": "present", "source": "object_detector", "confidence": 0.94},
+                        {"event_type": "fire", "timestamp_seconds": 3.5, "state": "unknown", "source": "object_detector", "confidence": None},
+                        {"event_type": "fire", "timestamp_seconds": 4.0, "state": "present", "source": "object_detector", "confidence": 0.88},
+                    ],
+                    "detections": [
+                        {"event_type": "fire", "timestamp_seconds": 3.0, "state": "present", "source": "object_detector", "confidence": 0.94},
+                        {"event_type": "fire", "timestamp_seconds": 4.0, "state": "present", "source": "object_detector", "confidence": 0.88},
+                    ],
+                    "gaps": [
+                        {
+                            "start_seconds": 3.0,
+                            "end_seconds": 4.0,
+                            "kind": "unknown",
+                            "observations": [
+                                {"event_type": "fire", "timestamp_seconds": 3.5, "state": "unknown", "source": "object_detector", "confidence": None}
+                            ],
+                        }
+                    ],
+                    "first_seen_seconds": 3.0,
+                    "last_seen_seconds": 4.0,
+                    "span_seconds": 1.0,
+                }
+            ],
+        },
         "motion_curve": None,
         "motion_stops": [],
         "audio": {
-            "peaks": [],
+            "peaks": [3.25],
             "waveform": [0.0, 0.25, 0.0],
-            "loudness_bursts": [],
+            "loudness_bursts": [
+                {
+                    "start": 2.5,
+                    "end": 4.5,
+                    "peak_second": 3.5,
+                    "z": 2.7,
+                    "runs": 2,
+                }
+            ],
             "loudness_levels": [],
         },
     }
@@ -253,7 +341,9 @@ def test_real_pipeline_cache_snapshot_survives_database_restart(
         video_reads.append(path)
         return SyntheticVideoCapture()
 
-    monkeypatch.setattr(pipeline.cv2, "VideoCapture", open_synthetic_video)
+    monkeypatch.setattr(
+        pipeline.cv2, "VideoCapture", open_synthetic_video, raising=False
+    )
     monkeypatch.setattr(
         pipeline, "get_video_duration", lambda _path, log_fn=print: duration
     )
@@ -378,10 +468,11 @@ def test_real_pipeline_cache_snapshot_survives_database_restart(
         assert any("Loaded from cache (" in entry for entry in pipeline_logs)
         assert len(callback_calls) == 1
         assert callback_calls[0][3] is True
+        assert callback_calls[0][1]["event_timeline"] == cached_analysis["event_timeline"]
         assert len(callback_results) == 1
         assert cache.stats["hits"] == 2  # pipeline read + persistence read
         assert cache.stats["misses"] == 0
-        assert cache.stats["saves"] == 1  # only the initial real-cache save
+        assert cache.stats["saves"] == 2  # initial save + contextual timeline enrichment
         assert detector_initializations == [True]
         assert forbidden_calls == []
         assert video_reads == [str(video_path)]
@@ -427,10 +518,12 @@ def test_real_pipeline_cache_snapshot_survives_database_restart(
         assert payload["payload"]["transcript"] == cached_analysis["transcript"]
         assert payload["payload"]["objects"] == cached_analysis["objects"]
         assert payload["payload"]["motion_peaks"] == cached_analysis["motion_peaks"]
+        assert payload["payload"]["event_timeline"] == cached_analysis["event_timeline"]
+        assert payload["payload"]["event_timeline"]["candidates"][0]["gaps"][0]["kind"] == "unknown"
 
         assert len(callback_calls) == 1
         assert forbidden_calls == []
         assert cache.stats["hits"] == 2
-        assert cache.stats["saves"] == 1
+        assert cache.stats["saves"] == 2  # initial save + contextual timeline enrichment
     finally:
         reopened.close()

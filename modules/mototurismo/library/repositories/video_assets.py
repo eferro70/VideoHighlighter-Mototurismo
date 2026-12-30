@@ -138,6 +138,21 @@ class VideoAssetRepository:
             if (asset := _video_asset(row)) is not None
         ]
 
+    def list_unorganized(self) -> list[VideoAsset]:
+        rows = self.connection.execute(
+            """
+            SELECT *
+            FROM video_assets
+            WHERE trip_id IS NULL
+            ORDER BY original_path, id
+            """
+        ).fetchall()
+        return [
+            asset
+            for row in rows
+            if (asset := _video_asset(row)) is not None
+        ]
+
     def relink(
         self,
         video_id: str,

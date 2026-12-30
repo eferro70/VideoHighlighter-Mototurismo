@@ -20,6 +20,8 @@ from dataclasses import dataclass, asdict, field
 import threading
 import shutil
 
+from modules.audio.transcript_event_rules import normalize_transcript_event_rules
+
 
 # ========== DATA CLASSES (unchanged external API) ==========
 
@@ -29,6 +31,16 @@ def build_analysis_cache_params(gui_config: dict, config: dict, sample_rate: int
     highlight_objects = gui_config.get("highlight_objects", config.get("highlight_objects", [])) or []
     interesting_actions = gui_config.get("interesting_actions", []) or []
     search_keywords = gui_config.get("search_keywords", []) or []
+    transcript_event_rules = gui_config.get("transcript_event_rules")
+    if transcript_event_rules is None:
+        transcript_config = config.get("transcript", {}) or {}
+        transcript_event_rules = (
+            transcript_config.get("event_rules", {})
+            if isinstance(transcript_config, dict) else {}
+        )
+    normalized_transcript_rules = normalize_transcript_event_rules(
+        transcript_event_rules or {}
+    )
 
     # Time range settings (if enabled)
     use_time_range = bool(gui_config.get("use_time_range", False))
@@ -93,6 +105,14 @@ def build_analysis_cache_params(gui_config: dict, config: dict, sample_rate: int
         frames = int(gui_config.get("action_frames", 4) or 4)
         if frames != 4:
             params["action_frames"] = frames
+    # Preserve old cache signatures when this opt-in feature is unused.
+    # Rule edits/removals change the signature and cannot reuse stale events.
+    if normalized_transcript_rules:
+        params["transcript_event_rules"] = {
+            event_type: sorted(phrases)
+            for event_type, phrases in sorted(normalized_transcript_rules.items())
+        }
+
     return params
 
 

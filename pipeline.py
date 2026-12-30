@@ -33,6 +33,24 @@ from modules.media import ffmpeg_tools
 # here and the worker follows.
 CACHE_HIT_LOG = "ℹ️ Using cached {kind} detections"
 
+
+def _build_configured_object_detector(gui_config=None, **kwargs):
+    from modules.vision.detection_backend import build_object_detector
+
+    gui_config = gui_config or {}
+    auto_install_models = bool(
+        gui_config.get("auto_install_models", True)
+    )
+    return build_object_detector(
+        **kwargs,
+        auto_install=auto_install_models,
+    )
+
+
+class CoverageEvidenceCallbackError(Exception):
+    """A caller could not persist a completed processing evidence item."""
+
+
 # Keep warnings about CUDA quiet
 warnings.filterwarnings("ignore", message="torch.cuda")
 
@@ -319,7 +337,8 @@ def _ollama_preflight(gui_config):
 
 def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     log_fn=print, progress_fn=None, cancel_flag=None,
-                    preview_fn=None, timeline_fn=None, analysis_callback=None):
+                    preview_fn=None, timeline_fn=None, analysis_callback=None,
+                    coverage_evidence_callback=None):
     """
     Process single video or multiple videos for highlight generation.
     
@@ -333,6 +352,8 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         timeline_fn: Optional callback(video_path, analysis_data) used to open
             the timeline viewer. The GUI passes one that marshals to the Qt main
             thread; when omitted (CLI/sidecar) the viewer is opened inline.
+        coverage_evidence_callback: Optional callback(video_path, evidence)
+            invoked immediately for each completed transcript audio chunk.
         analysis_callback: Optional keyword callback receiving video_path,
             analysis_data, analysis_parameters and from_cache after analysis
             and backfills, before editorial segment selection. Callback errors
@@ -397,6 +418,7 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     preview_fn=preview_fn,
                     timeline_fn=timeline_fn,
                     analysis_callback=analysis_callback,
+                    coverage_evidence_callback=coverage_evidence_callback,
                 )
                 results.append((single_video_path, result))
                 
@@ -408,7 +430,7 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     log_fn(f"✅ Completed {idx}/{total_videos}: {done_name}")
                 else:
                     log_fn(f"⚠️ Failed {idx}/{total_videos}: {os.path.basename(single_video_path)}")
-            except AnalysisCallbackError:
+            except (AnalysisCallbackError, CoverageEvidenceCallbackError):
                 raise
             except Exception as e:
                 log_fn(f"❌ Error processing {single_video_path}: {e}")
@@ -493,6 +515,20 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         TRANSCRIPT_MODEL = gui_config.get("transcript_model", "base")
         TRANSCRIPT_SOURCE_LANG = gui_config.get("transcript_source_lang", "en")
         SEARCH_KEYWORDS = gui_config.get("search_keywords", [])
+        TRANSCRIPT_EVENT_RULES = gui_config.get("transcript_event_rules")
+        if TRANSCRIPT_EVENT_RULES is None:
+            _transcript_config = config.get("transcript", {}) or {}
+            TRANSCRIPT_EVENT_RULES = (
+                _transcript_config.get("event_rules", {})
+                if isinstance(_transcript_config, dict) else {}
+            )
+        from modules.audio.transcript_event_rules import (
+            normalize_transcript_event_rules,
+            generate_transcript_event_observations,
+        )
+        TRANSCRIPT_EVENT_RULES = normalize_transcript_event_rules(
+            TRANSCRIPT_EVENT_RULES or {}
+        )
         CREATE_SUBTITLES = gui_config.get("create_subtitles", False)
         SNAP_SUBTITLES = gui_config.get("snap_subtitles_to_shots", False)
         TRANSCRIPT_ONLY = gui_config.get("transcript_only", False)
@@ -554,6 +590,44 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         cap.release()
         video_duration = get_video_duration(video_path, log_fn=log)  # robust; avoids cv2 VFR 2× misread
         log(f"🎬 Video duration: {video_duration:.2f}s, FPS: {fps}, total frames: {total_frames}")
+
+        video_coverage = None
+
+        # Decode the source video independently of the analysis cache. A cache
+        # hit is not proof that this run decoded the video, and sparse detector
+        # samples cannot establish temporal coverage. PyAV supplies presentation
+        # timestamps; evidence is emitted only for completed decode chunks.
+        if coverage_evidence_callback is not None:
+            from modules.media.video_coverage import (
+                VideoCoverageDecodeError,
+                decode_video_coverage,
+            )
+
+            def report_video_coverage(evidence):
+                try:
+                    coverage_evidence_callback(video_path, evidence)
+                except Exception as exc:
+                    raise CoverageEvidenceCallbackError(
+                        f"Could not deliver video coverage evidence: {exc}"
+                    ) from exc
+
+            log("🔎 Verifying video stream coverage with presentation timestamps...")
+            try:
+                video_coverage = decode_video_coverage(
+                    video_path,
+                    on_chunk_completed=report_video_coverage,
+                    cancel_flag=cancel_flag,
+                )
+                log(
+                    f"✅ Video decode coverage: {video_coverage.frame_count} frames, "
+                    f"{video_coverage.evidence_count} completed interval(s), "
+                    f"{video_coverage.duration_seconds:.3f}s"
+                )
+            except VideoCoverageDecodeError as exc:
+                # Completed chunks already delivered remain durable. A decoder
+                # error leaves the unverified remainder uncovered; it must not
+                # be promoted to full coverage or fail otherwise useful analysis.
+                log(f"⚠️ Video coverage is partial/unknown: {exc}")
 
         check_cancellation(cancel_flag, log, "video info extraction")
 
@@ -687,6 +761,7 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         # Initialize variables that might come from cache
         transcript_segments = []
         object_detections = {}
+        event_observations = []
         action_detections = []
         scenes = []
         motion_events = []
@@ -694,6 +769,8 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         motion_curve = None  # For timeline viewer; absent from older caches
         motion_stops = []    # Sudden stops; peaks are the curve's tops
         audio_peaks = []
+        loudness_bursts = []
+        loudness_levels = []
         waveform_data = None  # For timeline viewer
         using_cache = False
 
@@ -763,6 +840,10 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                             if isinstance(audio_block, dict) and "peaks" in audio_block:
                                 audio_peaks = audio_block.get("peaks", [])
                                 waveform_data = audio_block.get("waveform")
+                                # Context already measured and cached is reusable
+                                # even when audio scoring is disabled for this run.
+                                loudness_bursts = audio_block.get("loudness_bursts") or []
+                                loudness_levels = audio_block.get("loudness_levels") or []
                             else:
                                 # Legacy format
                                 audio_peaks = cached_data.get("audio_peaks", [])
@@ -825,6 +906,25 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                 log("🔹 Step 0.5: Processing transcript...")
                 try:
                     check_cancellation(cancel_flag, log, "transcript processing")
+                    def report_transcript_coverage(chunk):
+                        if coverage_evidence_callback is None:
+                            return
+                        from modules.media.coverage_evidence import CoverageEvidence
+                        evidence = CoverageEvidence(
+                            stream="audio",
+                            start_seconds=RANGE_START + chunk["start_seconds"],
+                            end_seconds=RANGE_START + chunk["end_seconds"],
+                            producer="transcript",
+                            evidence_type="completed_chunk",
+                            evidence_id=f"chunk-{chunk['chunk_index']:06d}",
+                        )
+                        try:
+                            coverage_evidence_callback(video_path, evidence)
+                        except Exception as exc:
+                            raise CoverageEvidenceCallbackError(
+                                f"Could not deliver transcript coverage evidence: {exc}"
+                            ) from exc
+
                     transcript_segments = get_transcript_segments(
                         processed_video_path,
                         model_name=TRANSCRIPT_MODEL,
@@ -838,6 +938,10 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                         # TranscriptionCancelled is a RuntimeError, so the
                         # handler below already treats it as "stop the run".
                         should_cancel=(lambda: bool(cancel_flag and cancel_flag.is_set())),
+                        on_chunk_completed=(
+                            report_transcript_coverage
+                            if coverage_evidence_callback is not None else None
+                        ),
                     )
                     
                     check_cancellation(cancel_flag, log, "transcript processing")
@@ -849,6 +953,10 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     with open(transcript_file, "w", encoding="utf-8") as f:
                         f.write(transcript_text)
                     log(f"✅ Transcript saved: {transcript_file}")
+                except CoverageEvidenceCallbackError:
+                    # Evidence delivery failures must not be downgraded to
+                    # ordinary transcript warnings; the caller owns persistence.
+                    raise
                 except RuntimeError as e:
                     # Cancellation arrives as a RuntimeError and stops the run.
                     # So did every Whisper and torch failure, unlogged — a video
@@ -896,6 +1004,21 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                 log(f"✅ Found {len(keyword_matches)} keyword matches")
             else:
                 keyword_matches = []
+
+        # Transcript rules are opt-in and explicit. A single segment can create
+        # an observation, but downstream proposal generation still requires
+        # distinct positive sightings and an explicit category mapping.
+        if USE_TRANSCRIPT and TRANSCRIPT_EVENT_RULES and transcript_segments:
+            transcript_rule_observations = generate_transcript_event_observations(
+                transcript_segments,
+                TRANSCRIPT_EVENT_RULES,
+                time_offset_seconds=RANGE_START,
+            )
+            event_observations.extend(transcript_rule_observations)
+            log(
+                f"📝 Transcript event rules matched "
+                f"{len(transcript_rule_observations)} segment observation(s)"
+            )
 
         check_cancellation(cancel_flag, log, "transcript phase")
 
@@ -958,6 +1081,14 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                 scenes, motion_events, motion_peaks = [], [], []
                 motion_details = {}
 
+                def report_motion_coverage(evidence):
+                    try:
+                        coverage_evidence_callback(video_path, evidence)
+                    except Exception as exc:
+                        raise CoverageEvidenceCallbackError(
+                            f"Could not deliver motion coverage evidence: {exc}"
+                        ) from exc
+
                 try:
                     check_cancellation(cancel_flag, log, "motion detection")
                     
@@ -978,6 +1109,11 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                         device=motion_device,
                         cancel_flag=cancel_flag,
                         details=motion_details,
+                        coverage_evidence_callback=(
+                            report_motion_coverage
+                            if coverage_evidence_callback is not None else None
+                        ),
+                        time_offset_seconds=RANGE_START,
                     )
                     motion_curve = motion_details.get("motion_curve")
                     motion_stops = motion_details.get("motion_stops", [])
@@ -994,9 +1130,14 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     else:
                         log(f"⚠️ Unexpected motion detection result format: {result}")
                         
-                except RuntimeError:
-                    return None
                 except Exception as e:
+                    from modules.segments.motion_scene_detect_optimized import (
+                        MotionCoverageCallbackError,
+                    )
+                    if isinstance(e, MotionCoverageCallbackError):
+                        raise CoverageEvidenceCallbackError(str(e)) from e
+                    if isinstance(e, RuntimeError):
+                        return None
                     log(f"❌ Motion detection failed: {e}")
                     import traceback
                     log(f"Full error: {traceback.format_exc()}")
@@ -1119,11 +1260,10 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         LOUDNESS_BURST_POINTS = gui_config.get(
             "loudness_burst_points",
             config.get("scoring", {}).get("loudness_burst_points", 0))
-        loudness_bursts = []
         # Per-second dBFS, kept because the report compares the level measured
         # during each labelled class and that needs a value for every second,
         # not only the ones that stood out. See modules/audio/level_by_class.py.
-        loudness_levels = []
+        # Values restored above remain available as context even when scoring is off.
         if LOUDNESS_BURST_POINTS:
             _cached_blob = cached_data if "cached_data" in locals() else None
             _cached_bursts = None
@@ -1238,7 +1378,6 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         object_class_names = []
         try:
             check_cancellation(cancel_flag, log, "object detector loading")
-            from modules.vision.detection_backend import build_object_detector
 
             if "yolo_world" in yolo_type:
                 log("⚠️ Open-vocabulary detection is no longer part of this "
@@ -1259,10 +1398,11 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                         from modules.vision.detection_backend import load_class_names
                         object_class_names = load_class_names("yolo_objects_labels.json")
             if yolo_model is None:
-                yolo_model, object_class_names = build_object_detector(
+                yolo_model, object_class_names = _build_configured_object_detector(
+                    gui_config,
                     mode=object_mode, custom_model_xml=custom_model_path,
                     device="AUTO", default_prefer=prefer,
-                    log=log, auto_install=True,
+                    log=log,
                 )
             if yolo_model is None:
                 log("⚠️ Object detection unavailable — no usable model "
@@ -1292,6 +1432,12 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
             # behind it — silently, because an empty list is a legal answer.
             object_bboxes_cache = list(
                 (cached_data or {}).get("object_bboxes") or [])
+            if isinstance((cached_data or {}).get("event_observations"), list):
+                from modules.media.event_timeline import EventObservation
+                event_observations = [
+                    EventObservation.from_dict(item)
+                    for item in cached_data["event_observations"]
+                ]
             if object_bboxes_cache:
                 log(f"ℹ Reusing {len(object_bboxes_cache)} cached detection "
                     "frame(s) for the report")
@@ -1312,20 +1458,47 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                         object_annotated_path = os.path.join(temp_folder, f"{video_basename}_objects_annotated.mp4")
                         log(f"🎨 Object bounding boxes enabled, output: {object_annotated_path}")
 
-                    std_det, std_bb = run_object_detection_single(
-                        processed_video_path,
-                        yolo_model,
-                        highlight_objects,
-                        log_fn=log_fn,
-                        progress_fn=progress_fn,
-                        frame_skip=frame_skip_for_obj,
-                        cancel_flag=cancel_flag,
-                        draw_boxes=draw_object_boxes,
-                        annotated_output=object_annotated_path,
-                        device=yolo_device,
-                        confidence_threshold=float(gui_config.get("object_confidence", 0.3)),
-                        preview_fn=preview_fn,
+                    from object_recognition import (
+                        ObjectCoverageCallbackError,
+                        ObjectEventObservationCallbackError,
                     )
+
+                    def report_object_event_observation(observation):
+                        event_observations.append(observation)
+
+                    def report_object_coverage(evidence):
+                        try:
+                            coverage_evidence_callback(video_path, evidence)
+                        except Exception as exc:
+                            raise CoverageEvidenceCallbackError(
+                                f"Could not deliver object coverage evidence: {exc}"
+                            ) from exc
+
+                    try:
+                        std_det, std_bb = run_object_detection_single(
+                            processed_video_path,
+                            yolo_model,
+                            highlight_objects,
+                            log_fn=log_fn,
+                            progress_fn=progress_fn,
+                            frame_skip=frame_skip_for_obj,
+                            cancel_flag=cancel_flag,
+                            draw_boxes=draw_object_boxes,
+                            annotated_output=object_annotated_path,
+                            device=yolo_device,
+                            confidence_threshold=float(gui_config.get("object_confidence", 0.3)),
+                            preview_fn=preview_fn,
+                            coverage_evidence_callback=(
+                                report_object_coverage
+                                if coverage_evidence_callback is not None else None
+                            ),
+                            time_offset_seconds=RANGE_START,
+                            event_observation_callback=report_object_event_observation,
+                        )
+                    except ObjectEventObservationCallbackError as exc:
+                        raise AnalysisCallbackError(str(exc)) from exc
+                    except ObjectCoverageCallbackError as exc:
+                        raise CoverageEvidenceCallbackError(str(exc)) from exc
                     for sec, names in std_det.items():
                         object_detections.setdefault(sec, [])
                         object_detections[sec] = sorted(set(object_detections[sec]) | set(names))
@@ -1490,6 +1663,17 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                 # SigLIP2: a head the user trained when one is installed,
                 # otherwise actions by name (typed, or the Kinetics-700 list).
                 from modules.vision import action_siglip
+
+                def report_action_event_observation(observation):
+                    event_observations.append(observation)
+
+                def report_action_coverage(evidence):
+                    try:
+                        coverage_evidence_callback(video_path, evidence)
+                    except Exception as exc:
+                        raise CoverageEvidenceCallbackError(
+                            f"Could not deliver action coverage evidence: {exc}"
+                        ) from exc
                 all_action_detections, action_bboxes_cache = (
                     action_siglip.run_action_detection_siglip(
                         processed_video_path,
@@ -1501,6 +1685,11 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                         preview_fn=preview_fn,
                         annotated_output=action_annotated_path,
                         frames_per_window=int(gui_config.get("action_frames", 4) or 4),
+                        coverage_evidence_callback=(
+                            report_action_coverage
+                            if coverage_evidence_callback is not None else None
+                        ),
+                        time_offset_seconds=RANGE_START,
                     ))
 
                 check_cancellation(cancel_flag, log, "action recognition processing")
@@ -1533,6 +1722,15 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     
                     all_action_detections = normalized_detections
                     log(f"✅ Normalized {len(all_action_detections)} detections to 5-element format")
+
+                    try:
+                        action_siglip._report_action_event_observations(
+                            report_action_event_observation,
+                            all_action_detections,
+                            time_offset_seconds=RANGE_START,
+                        )
+                    except action_siglip.ActionEventObservationCallbackError as exc:
+                        raise AnalysisCallbackError(str(exc)) from exc
 
                     # 1️⃣ Group consecutive actions chronologically - GROUP EACH ACTION TYPE SEPARATELY
                     sequences_by_action = defaultdict(list)
@@ -1602,6 +1800,16 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     log(f"✅ Action recognition: {len(action_detections)} action sequences selected (total duration: {total_duration:.1f}s)")
 
             except Exception as e:
+                from modules.vision.action_siglip import (
+                    ActionCoverageCallbackError,
+                    ActionEventObservationCallbackError,
+                )
+                if isinstance(e, ActionCoverageCallbackError):
+                    raise CoverageEvidenceCallbackError(str(e)) from e
+                if isinstance(e, ActionEventObservationCallbackError):
+                    raise AnalysisCallbackError(str(e)) from e
+                if isinstance(e, AnalysisCallbackError):
+                    raise
                 log(f"⚠ Action recognition failed: {e}")
                 import traceback
                 log(f"Full error: {traceback.format_exc()}")
@@ -1643,7 +1851,12 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                 and (use_cache or analysis_callback is not None)
                 and not (cancel_flag and cancel_flag.is_set())):
             try:
-                keyword_segments_only = bool(SEARCH_KEYWORDS and USE_TRANSCRIPT)
+                # Rule-based event matching needs the complete transcript.
+                # Keyword-only cache filtering would silently hide phrases that
+                # are not also present in SEARCH_KEYWORDS.
+                keyword_segments_only = bool(
+                    SEARCH_KEYWORDS and USE_TRANSCRIPT and not TRANSCRIPT_EVENT_RULES
+                )
 
                 analysis_data = collect_analysis_data(
                     video_path=processed_video_path,
@@ -1670,6 +1883,18 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                     motion_curve=motion_curve,
                     motion_stops=motion_stops,
                 )
+                from modules.media.event_timeline import group_event_observations
+                event_max_gap = float(gui_config.get("event_max_gap_seconds", 2.0))
+                event_candidates = group_event_observations(
+                    event_observations,
+                    max_gap_seconds=event_max_gap,
+                )
+                analysis_data["event_timeline"] = {
+                    "schema": "mototurismo-event-timeline/1",
+                    "max_gap_seconds": event_max_gap,
+                    "observations": [item.to_dict() for item in event_observations],
+                    "candidates": [item.to_dict() for item in event_candidates],
+                }
                 analysis_data["analysis_parameters"] = analysis_params
 
             except Exception as e:
@@ -1716,6 +1941,109 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
                 else:
                     log("✅ Analysis data collected for external persistence.")
 
+        # Preserve cached observations and merge any newly backfilled action
+        # detections. A cached pass must not manufacture negative observations.
+        if using_cache and isinstance(analysis_data, dict):
+            if event_observations:
+                from modules.media.event_timeline import (
+                    EventObservation,
+                    group_event_observations,
+                )
+                cached_timeline = analysis_data.get("event_timeline") or {}
+                cached_items = cached_timeline.get("observations", [])
+                merged_by_key = {}
+                for raw in cached_items:
+                    item = EventObservation.from_dict(raw)
+                    key = (
+                        item.event_type, item.timestamp_seconds, item.state,
+                        item.source, item.confidence,
+                    )
+                    merged_by_key[key] = item
+                for item in event_observations:
+                    key = (
+                        item.event_type, item.timestamp_seconds, item.state,
+                        item.source, item.confidence,
+                    )
+                    merged_by_key[key] = item
+                merged_observations = sorted(
+                    merged_by_key.values(),
+                    key=lambda item: (
+                        item.timestamp_seconds, item.event_type, item.source,
+                        item.state, item.confidence if item.confidence is not None else -1,
+                    ),
+                )
+                event_max_gap = float(
+                    cached_timeline.get(
+                        "max_gap_seconds",
+                        gui_config.get("event_max_gap_seconds", 2.0),
+                    )
+                )
+                event_candidates = group_event_observations(
+                    merged_observations, max_gap_seconds=event_max_gap
+                )
+                analysis_data["event_timeline"] = {
+                    "schema": "mototurismo-event-timeline/1",
+                    "max_gap_seconds": event_max_gap,
+                    "observations": [
+                        item.to_dict() for item in merged_observations
+                    ],
+                    "candidates": [item.to_dict() for item in event_candidates],
+                }
+                if use_cache:
+                    try:
+                        cache = VideoAnalysisCache(
+                            cache_dir=gui_config.get("cache_dir", "./cache")
+                        )
+                        cache.save(
+                            processed_video_path,
+                            analysis_data,
+                            params=analysis_params,
+                        )
+                    except Exception as exc:
+                        log(f"⚠️ Could not update cached event timeline: {exc}")
+
+        # Add contextual-only motion and scene signals after cache restoration
+        # as well as fresh analysis. These signals enrich event proposals but
+        # never enter EventObservation grouping or create candidates.
+        if isinstance(analysis_data, dict):
+            from modules.media.contextual_evidence import build_contextual_evidence
+            from modules.media.event_timeline import group_event_observations
+
+            timeline = analysis_data.get("event_timeline")
+            if not isinstance(timeline, dict):
+                event_max_gap = float(gui_config.get("event_max_gap_seconds", 2.0))
+                event_candidates = group_event_observations(
+                    event_observations, max_gap_seconds=event_max_gap
+                )
+                timeline = {
+                    "schema": "mototurismo-event-timeline/1",
+                    "max_gap_seconds": event_max_gap,
+                    "observations": [item.to_dict() for item in event_observations],
+                    "candidates": [item.to_dict() for item in event_candidates],
+                }
+                analysis_data["event_timeline"] = timeline
+
+            timeline["contextual_evidence"] = list(build_contextual_evidence(
+                scenes=scenes,
+                motion_peaks=motion_peaks,
+                motion_stops=motion_stops,
+                audio_peaks=audio_peaks,
+                loudness_bursts=loudness_bursts,
+                time_offset_seconds=RANGE_START,
+            ))
+            if use_cache:
+                try:
+                    cache = VideoAnalysisCache(
+                        cache_dir=gui_config.get("cache_dir", "./cache")
+                    )
+                    cache.save(
+                        processed_video_path,
+                        analysis_data,
+                        params=analysis_params,
+                    )
+                except Exception as exc:
+                    log(f"⚠️ Could not cache contextual evidence: {exc}")
+
         # ========== END CACHE SAVE ==========
 
         # Deliver the complete analysis to the external persistence layer.
@@ -1724,10 +2052,24 @@ def run_highlighter(video_path, sample_rate=5, gui_config: dict = None,
         ):
             deliver_analysis_callback(
                 callback=analysis_callback,
-                video_path=processed_video_path,
+                video_path=original_video_path,
                 analysis_data=analysis_data,
                 analysis_parameters=analysis_params,
                 from_cache=using_cache,
+                coverage_stream_metadata=(
+                    {
+                        "video": {
+                            "method": "sequential_pyav_pts_decode",
+                            "measured": True,
+                            "frame_rate_mode": "unknown",
+                            "boundary_resolution_seconds": video_coverage.time_base_seconds,
+                            "first_pts_seconds": video_coverage.first_pts_seconds,
+                            "last_pts_seconds": video_coverage.last_pts_seconds,
+                        }
+                    }
+                    if (video_coverage is not None and video_coverage.evidence_count > 0 and not USE_TIME_RANGE)
+                    else None
+                ),
             )
 
         # ========== AVOID: locate the person(s) to avoid ==========

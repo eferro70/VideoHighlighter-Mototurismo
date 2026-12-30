@@ -16,6 +16,14 @@ from modules.mototurismo.library.migrations import MIGRATIONS
 from modules.mototurismo.library.paths import database_path
 
 
+# Exact signature of the legacy v8 migration that created library_moments.
+# Its table is retained; the current v8 schema is layered alongside it.
+_LEGACY_EDITORIAL_MOMENTS_MIGRATION = (
+    "editorial_library_moments",
+    "fd1087aa582698b10ecf239d3f374b039ab6786197284ce0a3077e8b78cc3121",
+)
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -85,12 +93,24 @@ def migrate(connection: sqlite3.Connection) -> None:
         for migration in MIGRATIONS:
             expected = (migration.NAME, migration.checksum())
             if migration.VERSION in applied:
-                if applied[migration.VERSION] != expected:
-                    raise MigrationError(
-                        f"Applied migration {migration.VERSION} does not match "
-                        "the migration source"
-                    )
-                continue
+                recorded = applied[migration.VERSION]
+                if recorded == expected:
+                    continue
+                if (
+                    migration.VERSION == 8
+                    and recorded == _LEGACY_EDITORIAL_MOMENTS_MIGRATION
+                ):
+                    # The legacy editorial schema used v8 for library_moments.
+                    # Migration 9 alters moment_evidence, so an applied v9
+                    # proves the current v8 review schema already exists.
+                    # Do not replay v8's non-idempotent DDL while v10 is pending.
+                    if 9 not in applied:
+                        migration.upgrade(connection)
+                    continue
+                raise MigrationError(
+                    f"Applied migration {migration.VERSION} does not match "
+                    "the migration source"
+                )
 
             migration.upgrade(connection)
             connection.execute(
@@ -138,6 +158,45 @@ def connect_database(
         if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
             raise RuntimeError("SQLite foreign key enforcement is unavailable")
         migrate(connection)
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
+def connect_database_readonly(
+    path: str | os.PathLike[str] | None = None, *, timeout: float = 5.0
+) -> sqlite3.Connection:
+    """Open an existing library database without allowing writes or migrations."""
+    if isinstance(timeout, bool) or not isinstance(timeout, (numbers.Real, Decimal)):
+        raise ValueError("timeout must be a finite, non-negative number")
+    try:
+        timeout_seconds = float(timeout)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError(
+            "timeout must be a finite, non-negative number"
+        ) from exc
+    if not math.isfinite(timeout_seconds) or timeout_seconds < 0:
+        raise ValueError("timeout must be a finite, non-negative number")
+
+    target = database_path(path)
+    connection = sqlite3.connect(
+        f"{target.as_uri()}?mode=ro",
+        uri=True,
+        timeout=timeout_seconds,
+        isolation_level=None,
+    )
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA query_only = ON")
+        connection.execute(
+            f"PRAGMA busy_timeout = {int(timeout_seconds * 1000)}"
+        )
+        if connection.execute("PRAGMA query_only").fetchone()[0] != 1:
+            raise RuntimeError("SQLite query-only mode is unavailable")
+        if connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+            raise RuntimeError("SQLite foreign key enforcement is unavailable")
     except BaseException:
         connection.close()
         raise

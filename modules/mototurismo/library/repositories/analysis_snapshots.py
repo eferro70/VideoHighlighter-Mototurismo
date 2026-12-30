@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence
 
+from modules.media.coverage_evidence import CoverageResult
 from modules.mototurismo.library.database import transaction, utc_now
 from modules.mototurismo.library.entities import (
     AnalysisSnapshot,
@@ -66,6 +67,12 @@ def _snapshot(row: sqlite3.Row | None) -> AnalysisSnapshot | None:
     values["model_versions"] = json.loads(values.pop("model_versions_json"))
     values["coverage"] = json.loads(values.pop("coverage_json"))
     temporal_scope_json = values.pop("temporal_scope_json")
+    coverage_result_json = values.pop("coverage_result_json")
+    values["coverage_result"] = (
+        None
+        if coverage_result_json is None
+        else CoverageResult.from_dict(json.loads(coverage_result_json))
+    )
     values["temporal_scope"] = (
         None
         if temporal_scope_json is None
@@ -120,6 +127,12 @@ def _snapshot_record_checksum(snapshot: AnalysisSnapshot) -> str:
             None
             if snapshot.temporal_scope is None
             else snapshot.temporal_scope.to_dict()
+        ),
+        "coverage_run_id": snapshot.coverage_run_id,
+        "coverage_result": (
+            None
+            if snapshot.coverage_result is None
+            else snapshot.coverage_result.to_dict()
         ),
         "payload_ref": snapshot.payload_ref,
         "status": snapshot.status,
@@ -230,6 +243,8 @@ class AnalysisSnapshotRepository:
         parent_snapshot_id: str | None = None,
         snapshot_id: str | None = None,
         temporal_scope: TemporalScope | None = None,
+        coverage_run_id: str | None = None,
+        coverage_result: CoverageResult | None = None,
     ) -> AnalysisSnapshot:
         for value, field in (
             (schema_version, "schema_version"),
@@ -260,6 +275,14 @@ class AnalysisSnapshotRepository:
             raise ValueError("snapshot_id must be a string or None")
         if temporal_scope is not None and not isinstance(temporal_scope, TemporalScope):
             raise TypeError("temporal_scope must be a TemporalScope or None")
+        if (coverage_run_id is None) != (coverage_result is None):
+            raise ValueError("coverage_run_id and coverage_result must be provided together")
+        if coverage_run_id is not None:
+            if not isinstance(coverage_run_id, str) or not coverage_run_id.strip():
+                raise ValueError("coverage_run_id must be a non-empty string")
+            coverage_run_id = coverage_run_id.strip()
+            if not isinstance(coverage_result, CoverageResult):
+                raise TypeError("coverage_result must be a CoverageResult")
         now = utc_now()
         identifier = snapshot_id or str(uuid.uuid4())
         payload_path = _normalise_payload_ref(payload_ref)
@@ -271,6 +294,11 @@ class AnalysisSnapshotRepository:
             if temporal_scope is None
             else _json_object(temporal_scope.to_dict(), "temporal_scope")
         )
+        coverage_result_json = (
+            None
+            if coverage_result is None
+            else _json_object(coverage_result.to_dict(), "coverage_result")
+        )
         with transaction(self.connection):
             self.connection.execute(
                 """
@@ -279,8 +307,9 @@ class AnalysisSnapshotRepository:
                     pipeline_version, created_at, source_fingerprint,
                     analysis_key, parameters_json, model_versions_json,
                     device, coverage_json, payload_ref, status, validation_state,
-                    scope_kind, temporal_scope_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CPU', ?, ?, 'building', 'pending', ?, ?)
+                    scope_kind, temporal_scope_json, coverage_run_id,
+                    coverage_result_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CPU', ?, ?, 'building', 'pending', ?, ?, ?, ?)
                 """,
                 (
                     identifier,
@@ -302,6 +331,8 @@ class AnalysisSnapshotRepository:
                     payload_path,
                     scope_kind,
                     temporal_scope_json,
+                    coverage_run_id,
+                    coverage_result_json,
                 ),
             )
         snapshot = self.get(identifier)
@@ -557,3 +588,53 @@ class AnalysisSnapshotRepository:
                 f"Cannot read snapshot payload: {snapshot.payload_ref}"
             ) from exc
         return "intact" if checksum == snapshot.content_checksum else "checksum_mismatch"
+
+    def read_active_payload(
+        self, video: VideoAsset
+    ) -> tuple[str, AnalysisSnapshot | None, Mapping[str, Any] | None]:
+        """Read the active snapshot payload without modifying library data."""
+        if not isinstance(video, VideoAsset):
+            raise TypeError("read_active_payload() requires a VideoAsset")
+
+        if video.active_snapshot_id is None:
+            return "not_analyzed", None, None
+
+        snapshot = self.get(video.active_snapshot_id)
+        if snapshot is None:
+            return "invalid", None, None
+
+        if snapshot.video_id != video.id:
+            return "invalid", snapshot, None
+
+        if snapshot.source_fingerprint != video.content_fingerprint:
+            return "invalid", snapshot, None
+
+        if snapshot.status != "completed" or snapshot.validation_state != "validated":
+            return "invalid", snapshot, None
+
+        try:
+            integrity = self.payload_integrity(snapshot.id)
+        except KeyError:
+            return "invalid", snapshot, None
+        except SnapshotError as exc:
+            if isinstance(exc.__cause__, OSError):
+                return "unavailable", snapshot, None
+            return "invalid", snapshot, None
+        except OSError:
+            return "unavailable", snapshot, None
+
+        if integrity == "missing":
+            return "unavailable", snapshot, None
+
+        if integrity == "checksum_mismatch":
+            return "invalid", snapshot, None
+
+        try:
+            payload = _read_payload(snapshot.payload_ref)
+            _validate_payload_envelope(snapshot, payload)
+        except SnapshotError as exc:
+            if isinstance(exc.__cause__, OSError):
+                return "unavailable", snapshot, None
+            return "invalid", snapshot, None
+
+        return "available", snapshot, payload

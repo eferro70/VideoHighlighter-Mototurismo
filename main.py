@@ -409,6 +409,8 @@ class DownloadWorker(QThread):
             self.log.emit(traceback.format_exc())
             self.finished.emit([])
         finally:
+            if coverage_recorder is not None:
+                coverage_recorder.close()
             self._is_running = False
 
     def cancel(self):
@@ -613,8 +615,16 @@ class Worker(QThread):
 
     def run(self):
         from pipeline import run_highlighter
+        from modules.mototurismo.analysis.coverage_recorder import CoverageEvidenceRecorder
+        coverage_recorder = None
         try:
             self._is_running = True
+            coverage_recorder = CoverageEvidenceRecorder()
+            from modules.mototurismo.analysis.worker_persistence import persist_worker_analysis
+
+            def persist_callback(**kwargs):
+                result = persist_worker_analysis(coverage_recorder, **kwargs)
+                self.log.emit(f"📚 Snapshot persisted: {result.snapshot_id}")
 
             def pausing_progress(cur, tot, task, det):
                 self._pause_event.wait()  # blocks while paused
@@ -644,6 +654,8 @@ class Worker(QThread):
                 # Qt widgets may only be built on the main thread; emitting
                 # hands the request off to the GUI's reuse-aware handler.
                 timeline_fn=lambda path, data: self.timeline_requested.emit(str(path), data),
+                coverage_evidence_callback=coverage_recorder.callback,
+                analysis_callback=persist_callback,
             )
 
             if self._cancel_flag.is_set():
@@ -659,6 +671,8 @@ class Worker(QThread):
             self.log.emit(f"Full traceback: {traceback.format_exc()}")
             self.finished.emit("")
         finally:
+            if coverage_recorder is not None:
+                coverage_recorder.close()
             self._is_running = False
 
     def cancel(self):
@@ -4568,14 +4582,20 @@ class VideoHighlighterGUI(QWidget):
                         if self._preview_enabled and not cancel_flag.is_set():
                             self.preview_frame.emit(frame, boxes, sec)
 
-                    result = run_highlighter(
-                        filepath,
-                        gui_config=config,
-                        log_fn=log_fn,
-                        progress_fn=progress_fn,
-                        cancel_flag=cancel_flag,
-                        preview_fn=preview_fn,
-                    )
+                    from modules.mototurismo.analysis.coverage_recorder import CoverageEvidenceRecorder
+                    coverage_recorder = CoverageEvidenceRecorder()
+                    try:
+                        result = run_highlighter(
+                            filepath,
+                            gui_config=config,
+                            log_fn=log_fn,
+                            progress_fn=progress_fn,
+                            cancel_flag=cancel_flag,
+                            preview_fn=preview_fn,
+                            coverage_evidence_callback=coverage_recorder.callback,
+                        )
+                    finally:
+                        coverage_recorder.close()
 
                     # If pipeline returns a path, use it; otherwise fall back to our expected output_file
                     highlight_path = result or output_file

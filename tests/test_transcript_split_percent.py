@@ -6,6 +6,7 @@ could not be transcribed at all.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 
@@ -27,8 +28,9 @@ def test_split_survives_percent_in_the_name(tmp_path, name):
     _tone(src, 3)
     chunks = transcript.split_audio(str(src), chunk_length=1)
     assert len(chunks) >= 3
-    stem = name.rsplit(".", 1)[0]
-    assert all(p.split("\\")[-1].split("/")[-1].startswith(stem + "_chunk_") for p in chunks)
+    assert [os.path.basename(p) for p in chunks] == [
+        f"chunk_{index:03d}.wav" for index in range(len(chunks))
+    ]
 
 
 def test_percent_in_the_folder_too(tmp_path):
@@ -36,4 +38,8 @@ def test_percent_in_the_folder_too(tmp_path):
     folder.mkdir()
     src = folder / "clip.wav"
     _tone(src, 2)
-    assert len(transcript.split_audio(str(src), chunk_length=1)) >= 2
+    chunks = transcript.split_audio(str(src), chunk_length=1)
+    assert len(chunks) >= 2
+    assert [os.path.basename(p) for p in chunks] == [
+        f"chunk_{index:03d}.wav" for index in range(len(chunks))
+    ]

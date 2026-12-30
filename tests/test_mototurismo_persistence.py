@@ -225,12 +225,7 @@ def test_migration_checksum_mismatch_is_rejected(connection):
 
 
 def test_migration_history_gap_is_rejected(connection):
-    connection.execute(
-        """
-        INSERT INTO schema_migrations(version, name, checksum, applied_at)
-        VALUES (6, 'unknown', 'checksum', 'now')
-        """
-    )
+    connection.execute("DELETE FROM schema_migrations WHERE version = 3")
 
     with pytest.raises(MigrationError, match="not contiguous"):
         migrate(connection)
@@ -354,6 +349,11 @@ def test_concurrent_connections_initialize_the_same_database(tmp_path):
         (3, "fingerprint_whitespace"),
         (4, "temporal_scope"),
         (5, "temporal_scope_v2"),
+        (6, "coverage_evidence_history"),
+        (7, "snapshot_coverage_results"),
+        (8, "moment_candidates"),
+        (9, "moment_evidence_details"),
+        (10, "import_legacy_library_moments"),
     ]
 
 

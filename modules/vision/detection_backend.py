@@ -432,46 +432,62 @@ def build_object_detector(mode: str = "coco", custom_model_xml: str = "",
 
 
 def names_from_model(model_path: str | Path) -> list[str]:
-    """Read class names embedded in a detector model, so the user only has to
-    pick the model file (no separate labels file).
+    """Read class names embedded in ONNX or OpenVINO model metadata."""
+    import ast
+    import re
 
-    Common YOLO trainers write names into ONNX ``metadata_props`` as
-    ``{0: 'a', 1: 'b'}``; OpenVINO IR converted from one keeps them in ``rt_info``.
-    Returns [] when no embedded names are found (caller falls back to a labels
-    file / COCO default).
-    """
     p = Path(model_path)
+
+    def parse_names(raw):
+        try:
+            parsed = ast.literal_eval(str(raw))
+            if isinstance(parsed, dict):
+                return [str(parsed[k]) for k in sorted(parsed)]
+            if isinstance(parsed, (list, tuple)):
+                return [str(x) for x in parsed]
+        except (ValueError, SyntaxError, TypeError):
+            pass
+        return []
+
     try:
         if p.suffix.lower() == ".onnx":
-            import onnx  # lazy
-            meta = {mp.key: mp.value for mp in onnx.load(str(p)).metadata_props}
-            raw = meta.get("names")
-            if raw:
-                import ast
-                parsed = ast.literal_eval(raw)  # "{0: 'a', 1: 'b'}" -> dict
-                if isinstance(parsed, dict):
-                    return [str(parsed[k]) for k in sorted(parsed)]
-                if isinstance(parsed, (list, tuple)):
-                    return [str(x) for x in parsed]
-        else:
-            import openvino as ov  # lazy
-            model = ov.Core().read_model(str(p))
-            for key in ("names", "class_names", "labels"):
-                try:
-                    if model.has_rt_info(key):
-                        raw = model.get_rt_info(key).astype(str)
-                        import ast
-                        parsed = ast.literal_eval(raw)
-                        if isinstance(parsed, dict):
-                            return [str(parsed[k]) for k in sorted(parsed)]
-                        if isinstance(parsed, (list, tuple)):
-                            return [str(x) for x in parsed]
-                except Exception:
-                    continue
+            import onnx
+            meta = {
+                item.key: item.value
+                for item in onnx.load(str(p)).metadata_props
+            }
+            return parse_names(meta.get("names", ""))
+
+        import openvino as ov
+        model = ov.Core().read_model(str(p))
+
+        for key in ("names", "class_names", "labels"):
+            try:
+                if model.has_rt_info(key):
+                    names = parse_names(
+                        model.get_rt_info(key).astype(str)
+                    )
+                    if names:
+                        return names
+            except Exception:
+                continue
+
+        try:
+            if model.has_rt_info("framework"):
+                framework = model.get_rt_info("framework").astype(str)
+                match = re.search(
+                    r"\bnames:\s*(\{[^}]*\}|\[[^\]]*\])",
+                    framework,
+                )
+                if match:
+                    return parse_names(match.group(1))
+        except Exception:
+            pass
+
     except Exception:
         pass
-    return []
 
+    return []
 
 def _labels_path(source: str | Path) -> Path:
     """Where a labels file named like ``yolo_objects_labels.json`` actually is.
