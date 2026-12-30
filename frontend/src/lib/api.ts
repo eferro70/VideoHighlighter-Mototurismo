@@ -1003,6 +1003,10 @@ export async function getLibraryVideo(
   )
 }
 
+export function getLibraryVideoStreamUrl(videoId: string): string {
+  return `${SIDECAR_BASE}/library/videos/${encodeURIComponent(videoId)}/stream`
+}
+
 
 // ── Mototurismo library and human moment review ──────────────────────────
 

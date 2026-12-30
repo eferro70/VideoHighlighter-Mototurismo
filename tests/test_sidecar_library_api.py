@@ -1,6 +1,7 @@
 import asyncio
 import json
 
+import httpx
 import pytest
 from fastapi import HTTPException
 
@@ -165,6 +166,93 @@ def test_api_returns_404_for_missing_video(library_db):
         asyncio.run(server.library_get_video("missing"))
 
     assert exc.value.status_code == 404
+
+
+async def request_video_stream(video_id, *, headers=None, params=None):
+    transport = httpx.ASGITransport(app=server.app)
+    async with httpx.AsyncClient(
+        transport=transport,
+        base_url="http://testserver",
+    ) as client:
+        return await client.get(
+            f"/library/videos/{video_id}/stream",
+            headers=headers,
+            params=params,
+        )
+
+
+def test_api_streams_registered_video(library_db, tmp_path):
+    db_path, _, _, unorganized = library_db
+    video_path = tmp_path / "source.mp4"
+    content = b"registered-video-content"
+    video_path.write_bytes(content)
+    with connect_database(db_path) as connection:
+        VideoAssetRepository(connection).relink(unorganized.id, video_path)
+
+    response = asyncio.run(request_video_stream(unorganized.id))
+
+    assert response.status_code == 200
+    assert response.content == content
+    assert response.headers["content-type"] == "video/mp4"
+
+
+def test_api_stream_returns_404_for_unknown_video(library_db):
+    response = asyncio.run(request_video_stream("missing"))
+
+    assert response.status_code == 404
+
+
+def test_api_stream_returns_404_when_registered_file_is_missing(
+    library_db, tmp_path
+):
+    db_path, _, _, unorganized = library_db
+    video_path = tmp_path / "removed.mp4"
+    video_path.write_bytes(b"will be removed")
+    with connect_database(db_path) as connection:
+        VideoAssetRepository(connection).relink(unorganized.id, video_path)
+    video_path.unlink()
+
+    response = asyncio.run(request_video_stream(unorganized.id))
+
+    assert response.status_code == 404
+
+
+def test_api_stream_supports_range_requests(library_db, tmp_path):
+    db_path, _, _, unorganized = library_db
+    video_path = tmp_path / "source.mp4"
+    content = b"0123456789abcdef"
+    video_path.write_bytes(content)
+    with connect_database(db_path) as connection:
+        VideoAssetRepository(connection).relink(unorganized.id, video_path)
+
+    response = asyncio.run(request_video_stream(
+        unorganized.id,
+        headers={"Range": "bytes=5-10"},
+    ))
+
+    assert response.status_code == 206
+    assert response.headers["content-range"] == "bytes 5-10/16"
+    assert response.content == content[5:11]
+
+
+def test_api_stream_does_not_accept_an_arbitrary_file_path(
+    library_db, tmp_path
+):
+    db_path, _, _, unorganized = library_db
+    video_path = tmp_path / "registered.mp4"
+    arbitrary_path = tmp_path / "outside.mp4"
+    video_path.write_bytes(b"registered content")
+    arbitrary_path.write_bytes(b"arbitrary content")
+    with connect_database(db_path) as connection:
+        VideoAssetRepository(connection).relink(unorganized.id, video_path)
+
+    response = asyncio.run(request_video_stream(
+        unorganized.id,
+        params={"path": str(arbitrary_path)},
+    ))
+
+    assert response.status_code == 200
+    assert response.content == b"registered content"
 
 
 

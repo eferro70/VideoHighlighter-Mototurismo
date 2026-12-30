@@ -21,11 +21,15 @@ sidecar (see packaging/).
 from __future__ import annotations
 
 from dataclasses import asdict
+import mimetypes
+from pathlib import Path
 
 from fastapi import HTTPException
+from fastapi.responses import FileResponse
 
 from modules.mototurismo.library.database import connect_database, connect_database_readonly
 from modules.mototurismo.library.paths import database_path
+from modules.mototurismo.library.repositories.video_assets import VideoAssetRepository
 from modules.mototurismo.library.service import LibraryService
 from modules.mototurismo.moments.service import MomentService
 
@@ -726,6 +730,22 @@ async def library_list_unorganized_videos() -> dict:
         lambda service: service.list_unorganized_videos()
     )
     return {"videos": [asdict(video) for video in videos]}
+
+
+@app.get("/library/videos/{video_id}/stream")
+async def library_stream_video(video_id: str) -> FileResponse:
+    asset = _library_query(
+        lambda service: VideoAssetRepository(service.connection).get(video_id)
+    )
+    if asset is None:
+        raise HTTPException(status_code=404, detail="Video not found")
+
+    path = Path(asset.original_path)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Video file not found")
+
+    media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    return FileResponse(path, media_type=media_type)
 
 
 @app.get("/library/videos/{video_id}")
