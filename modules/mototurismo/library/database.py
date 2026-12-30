@@ -24,6 +24,77 @@ _LEGACY_EDITORIAL_MOMENTS_MIGRATION = (
 )
 
 
+
+# Objects created together by the current v8 migration. Migrations run in one
+# transaction, so a complete set identifies an already-applied schema even
+# when a legacy database still has the old v8 history row.
+_CURRENT_V8_MOMENT_SCHEMA_OBJECTS = frozenset({
+    ("table", "moments"),
+    ("table", "moment_versions"),
+    ("table", "moment_evidence"),
+    ("table", "moment_categories"),
+    ("table", "moment_revision_history"),
+    ("index", "idx_moment_categories_one_primary"),
+    ("index", "idx_moments_video_status"),
+    ("index", "idx_moment_versions_moment"),
+    ("index", "idx_moment_evidence_version"),
+    ("index", "idx_moment_revision_history_moment"),
+    ("trigger", "moment_versions_snapshot_guard"),
+    ("trigger", "moment_versions_immutable_update"),
+    ("trigger", "moment_versions_immutable_delete"),
+    ("trigger", "moment_evidence_immutable_update"),
+    ("trigger", "moment_evidence_immutable_delete"),
+    ("trigger", "moment_categories_immutable_update"),
+    ("trigger", "moment_categories_immutable_delete"),
+    ("trigger", "moment_revision_history_immutable_update"),
+    ("trigger", "moment_revision_history_immutable_delete"),
+})
+
+
+def _current_moment_schema_state(connection: sqlite3.Connection) -> str:
+    """Return absent/complete, rejecting a partial or conflicting v8 schema."""
+    expected_types = {
+        name: kind for kind, name in _CURRENT_V8_MOMENT_SCHEMA_OBJECTS
+    }
+    existing_types = {
+        row["name"]: row["type"]
+        for row in connection.execute(
+            "SELECT type, name FROM sqlite_master"
+        )
+        if row["name"] in expected_types
+    }
+    conflicts = sorted(
+        (name, expected, existing_types[name])
+        for name, expected in expected_types.items()
+        if name in existing_types and existing_types[name] != expected
+    )
+    if conflicts:
+        description = ", ".join(
+            f"{actual} {name} (expected {expected})"
+            for name, expected, actual in conflicts
+        )
+        raise MigrationError(
+            "Legacy v8 history conflicts with current moment schema "
+            f"object types: {description}"
+        )
+
+    present = {
+        (kind, name)
+        for name, kind in expected_types.items()
+        if existing_types.get(name) == kind
+    }
+    if not present:
+        return "absent"
+    missing = sorted(_CURRENT_V8_MOMENT_SCHEMA_OBJECTS - present)
+    if missing:
+        description = ", ".join(f"{kind} {name}" for kind, name in missing)
+        raise MigrationError(
+            "Legacy v8 history conflicts with an incomplete current moment "
+            f"schema; missing objects: {description}"
+        )
+    return "complete"
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -101,10 +172,17 @@ def migrate(connection: sqlite3.Connection) -> None:
                     and recorded == _LEGACY_EDITORIAL_MOMENTS_MIGRATION
                 ):
                     # The legacy editorial schema used v8 for library_moments.
-                    # Migration 9 alters moment_evidence, so an applied v9
-                    # proves the current v8 review schema already exists.
-                    # Do not replay v8's non-idempotent DDL while v10 is pending.
-                    if 9 not in applied:
+                    # A later migration record is not a reliable marker for the
+                    # current v8 schema: v8 may have been created before v9 was
+                    # recorded. Inspect the complete schema before deciding
+                    # whether to apply or skip this non-idempotent migration.
+                    schema_state = _current_moment_schema_state(connection)
+                    if schema_state == "absent":
+                        if 9 in applied:
+                            raise MigrationError(
+                                "Migration 9 is recorded but the current v8 "
+                                "moment schema is missing"
+                            )
                         migration.upgrade(connection)
                     continue
                 raise MigrationError(

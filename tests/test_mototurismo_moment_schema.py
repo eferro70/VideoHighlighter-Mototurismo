@@ -4,6 +4,7 @@ import sqlite3
 import pytest
 
 from modules.mototurismo.library.database import connect_database
+from modules.mototurismo.library.errors import MigrationError
 from modules.mototurismo.library.migrations import MIGRATIONS
 from modules.mototurismo.library.moment_entities import (
     Moment,
@@ -278,6 +279,95 @@ def test_legacy_editorial_moments_migration_is_preserved_and_extended(tmp_path):
         assert connection.execute("SELECT COUNT(*) FROM moment_categories").fetchone()[0] == 1
         assert connection.execute("SELECT COUNT(*) FROM moment_revision_history").fetchone()[0] == 1
         assert connection.execute("SELECT COUNT(*) FROM legacy_moment_imports").fetchone()[0] == 1
+
+
+def test_legacy_v8_record_detects_current_schema_before_v9_is_recorded(tmp_path):
+    path = tmp_path / "legacy-v8-current-schema-without-v9.sqlite3"
+    video, _snapshot = _create_legacy_editorial_library_database(path, tmp_path)
+
+    connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
+    try:
+        # The current v8 DDL was created, but the legacy v8 history row remains
+        # and migration 9 has not yet been recorded.
+        MIGRATIONS[7].upgrade(connection)
+        connection.execute(
+            """
+            INSERT INTO moments(id, video_id, review_status, created_at, updated_at)
+            VALUES ('current-moment-1', ?, 'pending_review', 'now', 'now')
+            """,
+            (video.id,),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    with connect_database(path) as connection:
+        assert connection.execute(
+            "SELECT video_id FROM moments WHERE id = 'current-moment-1'"
+        ).fetchone()[0] == video.id
+        assert tuple(connection.execute(
+            "SELECT version, name FROM schema_migrations ORDER BY version DESC LIMIT 1"
+        ).fetchone()) == (10, "import_legacy_library_moments")
+        assert connection.execute(
+            "SELECT COUNT(*) FROM legacy_moment_imports"
+        ).fetchone()[0] == 1
+
+
+def test_legacy_v8_record_rejects_wrong_type_schema_name_collision(tmp_path):
+    path = tmp_path / "legacy-v8-view-name-collision.sqlite3"
+    _create_legacy_editorial_library_database(path, tmp_path)
+
+    connection = sqlite3.connect(path)
+    try:
+        # A view named moments must not be mistaken for an absent schema.
+        connection.execute("CREATE VIEW moments AS SELECT 1 AS id")
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(MigrationError, match="object types: view moments"):
+        connect_database(path)
+
+    connection = sqlite3.connect(path)
+    try:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 9"
+        ).fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT type FROM sqlite_master WHERE name = 'moments'"
+        ).fetchone()[0] == "view"
+    finally:
+        connection.close()
+
+
+def test_legacy_v8_record_rejects_partial_current_moment_schema(tmp_path):
+    path = tmp_path / "legacy-v8-partial-current-schema.sqlite3"
+    _create_legacy_editorial_library_database(path, tmp_path)
+
+    connection = sqlite3.connect(path)
+    try:
+        # A name collision is not enough evidence that the whole v8 migration
+        # was applied. Do not replay DDL over it or silently skip the schema.
+        connection.execute("CREATE TABLE moments (id TEXT PRIMARY KEY)")
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(MigrationError, match="incomplete current moment schema"):
+        connect_database(path)
+
+    connection = sqlite3.connect(path)
+    try:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 9"
+        ).fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT COUNT(*) FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'moments'"
+        ).fetchone()[0] == 1
+    finally:
+        connection.close()
 
 
 def test_legacy_v8_record_does_not_replay_existing_review_schema(tmp_path):
