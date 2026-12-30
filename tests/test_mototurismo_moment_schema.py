@@ -4,6 +4,7 @@ import sqlite3
 import pytest
 
 from modules.mototurismo.library.database import connect_database
+from modules.mototurismo.library.errors import MigrationError
 from modules.mototurismo.library.migrations import MIGRATIONS
 from modules.mototurismo.library.moment_entities import (
     Moment,
