@@ -36,6 +36,11 @@ import {
   toConfigFile,
   MUSIC_MODES,
 } from "@/lib/config"
+import {
+  CONFIG_SAVE_DEBOUNCE_MS,
+  createConfigPersistenceController,
+  mergePreservingUserEdits,
+} from "@/lib/configPersistence"
 import type { HighlighterConfig } from "@/lib/config"
 import {
   startRun,
@@ -114,6 +119,7 @@ export default function App() {
   const [sessionCount, setSessionCount] = useState(0)
   const [faceRefresh, setFaceRefresh] = useState(0)
   const [loaded, setLoaded] = useState(false)
+  const userEditedPathsRef = useRef(new Set<string>())
   const [livePreview, setLivePreview] = useState(false)
   const [frames, setFrames] = useState<PreviewFrame[]>([])
   // Output dock starts closed: settings need the room until there's a run.
@@ -139,6 +145,10 @@ export default function App() {
   // Read inside WS callbacks, which close over the mount-time value otherwise.
   const dlRef = useRef(dl)
   dlRef.current = dl
+  const videosRef = useRef(videos)
+  videosRef.current = videos
+  const timeRangeRef = useRef(timeRange)
+  timeRangeRef.current = timeRange
   // Reel chaining: when a multi-video run finishes, its outputs are stashed here
   // and the `done` handler kicks off a /combine. Cleared before that POST so a
   // combine run can never re-trigger itself. Read cfg/output through refs so the
@@ -148,9 +158,49 @@ export default function App() {
   cfgRef.current = cfg
   const outputRef = useRef(output)
   outputRef.current = output
+  const persistenceRef = useRef<ReturnType<typeof createConfigPersistenceController> | null>(null)
+  if (!persistenceRef.current) {
+    persistenceRef.current = createConfigPersistenceController({
+      save: (payload) => saveConfigFile(payload),
+      debounceMs: CONFIG_SAVE_DEBOUNCE_MS,
+    })
+  }
 
-  const set = <K extends keyof HighlighterConfig>(k: K, v: HighlighterConfig[K]) =>
+  const markConfigDirty = (...paths: string[]) => {
+    for (const path of paths) userEditedPathsRef.current.add(path)
+    if (paths.length) persistenceRef.current?.markDirty()
+  }
+
+  const set = <K extends keyof HighlighterConfig>(k: K, v: HighlighterConfig[K]) => {
+    markConfigDirty(`cfg.${String(k)}`)
     setCfg((c) => ({ ...c, [k]: v }))
+  }
+
+  const updateVideos = (next: string[] | ((prev: string[]) => string[])) => {
+    markConfigDirty("videos")
+    setVideos(next)
+  }
+
+  const updateOutput = (next: string) => {
+    markConfigDirty("output")
+    setOutput(next)
+  }
+
+  const updateTimeRange = (next: TimeRangeState) => {
+    const changed = (Object.keys(next) as Array<keyof TimeRangeState>)
+      .filter((key) => !Object.is(timeRangeRef.current[key], next[key]))
+      .map((key) => `timeRange.${String(key)}`)
+    markConfigDirty(...changed)
+    setTimeRange(next)
+  }
+
+  const updateDl = (next: DownloadSettings) => {
+    const changed = (Object.keys(next) as Array<keyof DownloadSettings>)
+      .filter((key) => !Object.is(dlRef.current[key], next[key]))
+      .map((key) => `dl.${String(key)}`)
+    markConfigDirty(...changed)
+    setDl(next)
+  }
 
   // Health poll so the UI shows whether the Python engine is reachable.
   useEffect(() => {
@@ -174,59 +224,102 @@ export default function App() {
 
   // Restore settings from config.yaml — the same file the Qt GUI reads/writes.
   useEffect(() => {
+    let alive = true
     void (async () => {
-      const res = await getConfigFile()
-      if (res.ok) {
-        setCfg((c) => ({ ...c, ...fromConfigFile(res.config) }))
+      try {
+        const res = await getConfigFile()
+        if (!alive) return
+        if (!res.ok) {
+          persistenceRef.current?.markLoadFailed()
+          return
+        }
         const h = res.config.highlights ?? {}
-        setTimeRange({
-          enabled: Boolean(h.use_time_range),
-          startPct: h.range_start_pct ?? 0,
-          endPct: h.range_end_pct ?? 100,
-        })
-        if (h.output) setOutput(h.output)
         const paths: string[] = res.config.video?.paths ?? []
-        if (paths.length) setVideos(paths)
         const d = res.config.download ?? {}
-        setDl((s) => ({
-          ...s,
-          url: d.last_url ?? s.url,
-          saveDir: d.save_dir ?? s.saveDir,
-          downloadFull: d.download_full ?? s.downloadFull,
-          rangeStart: d.time_range_start ?? s.rangeStart,
-          rangeEnd: d.time_range_end ?? s.rangeEnd,
-          concurrent: d.concurrent_downloads ?? s.concurrent,
-          autoAdd: d.auto_add ?? s.autoAdd,
-        }))
+        const loadedState = {
+          cfg: { ...cfgRef.current, ...fromConfigFile(res.config) },
+          videos: paths.length ? paths : videosRef.current,
+          output: h.output || outputRef.current,
+          timeRange: {
+            enabled: Boolean(h.use_time_range),
+            startPct: h.range_start_pct ?? 0,
+            endPct: h.range_end_pct ?? 100,
+          },
+          dl: {
+            ...dlRef.current,
+            url: d.last_url ?? dlRef.current.url,
+            saveDir: d.save_dir ?? dlRef.current.saveDir,
+            downloadFull: d.download_full ?? dlRef.current.downloadFull,
+            rangeStart: d.time_range_start ?? dlRef.current.rangeStart,
+            rangeEnd: d.time_range_end ?? dlRef.current.rangeEnd,
+            concurrent: d.concurrent_downloads ?? dlRef.current.concurrent,
+            autoAdd: d.auto_add ?? dlRef.current.autoAdd,
+          },
+        }
+        const currentState = {
+          cfg: cfgRef.current,
+          videos: videosRef.current,
+          output: outputRef.current,
+          timeRange: timeRangeRef.current,
+          dl: dlRef.current,
+        }
+        const initialState = mergePreservingUserEdits(
+          currentState,
+          loadedState,
+          userEditedPathsRef.current,
+        )
+        setCfg(initialState.cfg)
+        setVideos(initialState.videos)
+        setOutput(initialState.output)
+        setTimeRange(initialState.timeRange)
+        setDl(initialState.dl)
+        persistenceRef.current?.markLoadSucceeded(
+          toConfigFile(initialState.cfg, {
+            videoPaths: initialState.videos,
+            output: initialState.output,
+            timeRange: initialState.timeRange,
+            download: {
+              last_url: initialState.dl.url,
+              save_dir: initialState.dl.saveDir,
+              auto_add: initialState.dl.autoAdd,
+              download_full: initialState.dl.downloadFull,
+              time_range_start: initialState.dl.rangeStart,
+              time_range_end: initialState.dl.rangeEnd,
+              concurrent_downloads: initialState.dl.concurrent,
+            },
+          }),
+        )
+        setLoaded(true)
+      } catch {
+        if (alive) persistenceRef.current?.markLoadFailed()
       }
-      setLoaded(true)
     })()
+    return () => { alive = false }
   }, [])
 
-  // Persist settings whenever they settle, mirroring the Qt app's save-on-close.
-  // Debounced so typing doesn't thrash the file; gated on `loaded` so we never
-  // write defaults over a real config before it has been read.
+  // Persist settings only after a successful load AND an explicit user change.
+  // Debounced so typing doesn't thrash the file.
   useEffect(() => {
     if (!loaded) return
-    const id = setTimeout(() => {
-      void saveConfigFile(
-        toConfigFile(cfg, {
-          videoPaths: videos,
-          output,
-          timeRange,
-          download: {
-            last_url: dl.url,
-            save_dir: dl.saveDir,
-            auto_add: dl.autoAdd,
-            download_full: dl.downloadFull,
-            time_range_start: dl.rangeStart,
-            time_range_end: dl.rangeEnd,
-            concurrent_downloads: dl.concurrent,
-          },
-        }),
-      )
-    }, 800)
-    return () => clearTimeout(id)
+    const controller = persistenceRef.current
+    if (!controller) return
+    controller.scheduleSave(
+      toConfigFile(cfg, {
+        videoPaths: videos,
+        output,
+        timeRange,
+        download: {
+          last_url: dl.url,
+          save_dir: dl.saveDir,
+          auto_add: dl.autoAdd,
+          download_full: dl.downloadFull,
+          time_range_start: dl.rangeStart,
+          time_range_end: dl.rangeEnd,
+          concurrent_downloads: dl.concurrent,
+        },
+      }),
+    )
+    return () => controller.cancel()
   }, [cfg, videos, output, timeRange, dl, loaded])
 
   // Label vocabularies depend on the detector/backend selection, same as Qt.
@@ -306,7 +399,7 @@ export default function App() {
         break
       case "downloaded":
         if (dlRef.current.autoAdd && e.paths.length) {
-          setVideos((v) => [...new Set([...v, ...e.paths])])
+          updateVideos((v) => [...new Set([...v, ...e.paths])])
           appendLog(`➕ Added ${e.paths.length} downloaded video(s)`, "ok")
         }
         break
@@ -506,7 +599,7 @@ export default function App() {
 
   const addVideos = async () => {
     const picked = await pickVideos()
-    if (picked.length) setVideos((v) => [...new Set([...v, ...picked])])
+    if (picked.length) updateVideos((v) => [...new Set([...v, ...picked])])
   }
 
   const addFolder = async () => {
@@ -516,7 +609,7 @@ export default function App() {
     if (!res.ok) return toast.error(res.error ?? "Could not scan folder")
     if (!res.files.length) return toast("No videos found in that folder")
     let added = 0
-    setVideos((v) => {
+    updateVideos((v) => {
       const merged = [...new Set([...v, ...res.files])]
       added = merged.length - v.length
       return merged
@@ -596,7 +689,7 @@ export default function App() {
             <Button
               size="sm"
               variant="ghost"
-              onClick={() => setVideos([])}
+              onClick={() => updateVideos([])}
               disabled={!videos.length || running}
             >
               <Trash2 className="size-4" /> Clear
@@ -615,7 +708,7 @@ export default function App() {
                   key={v}
                   path={v}
                   disabled={running}
-                  onRemove={() => setVideos((l) => l.filter((x) => x !== v))}
+                  onRemove={() => updateVideos((l) => l.filter((x) => x !== v))}
                 />
               ))}
             </div>
@@ -625,7 +718,7 @@ export default function App() {
             <Label className="text-sm text-muted-foreground">Output name</Label>
             <Input
               value={output}
-              onChange={(e) => setOutput(e.target.value)}
+              onChange={(e) => updateOutput(e.target.value)}
               disabled={running}
               className="h-8 w-full"
             />
@@ -701,7 +794,7 @@ export default function App() {
         </CardContent>
       </Card>
 
-      <TimeRange state={timeRange} onChange={setTimeRange} duration={duration} />
+      <TimeRange state={timeRange} onChange={updateTimeRange} duration={duration} />
 
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         <label className="flex items-center gap-2 text-sm">
@@ -785,7 +878,7 @@ export default function App() {
         <TabsContent value="download" className="mt-4">
           <DownloadTab
             settings={dl}
-            onChange={setDl}
+            onChange={updateDl}
             onDownload={() => onDownload()}
             onDownloadUrls={(urls) => onDownload(urls)}
             running={running}
