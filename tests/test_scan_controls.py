@@ -237,8 +237,29 @@ def test_only_video_files_are_taken_from_a_drop():
     mime.setUrls([QUrl.fromLocalFile("C:/clips/a.mp4"),
                   QUrl.fromLocalFile("C:/clips/notes.txt"),
                   QUrl("https://example.com/b.mp4")])
-    assert [p.replace("\\", "/") for p in video_paths(mime)] == ["C:/clips/a.mp4"]
+    assert video_paths(mime) == ["C:/clips/a.mp4"]
     assert video_paths(QMimeData()) == []
+
+
+def test_video_drop_preserves_linux_absolute_paths():
+    from PySide6.QtCore import QMimeData, QUrl
+    from modules.ui.video_drop import video_paths
+
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile("/tmp/clips/a.mp4")])
+    assert video_paths(mime) == ["/tmp/clips/a.mp4"]
+
+
+def test_video_drop_keeps_existing_linux_drive_looking_path(monkeypatch):
+    from PySide6.QtCore import QMimeData, QUrl
+    from modules.ui.video_drop import video_paths
+
+    path = "/C:/clips/a.mp4"
+    monkeypatch.setattr("modules.system.path_utils.os.path.exists",
+                        lambda candidate: candidate == path)
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(path)])
+    assert video_paths(mime) == [path]
 
 
 # ── the progress handlers' event pump ───────────────────────────────────────

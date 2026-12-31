@@ -65,6 +65,12 @@ def test_a_video_gets_one_tab_however_often_it_is_shown(app, tabs):
     assert a.window() is tabs and b.window() is tabs     # inside, not windows of their own
 
 
+def test_tab_label_uses_posix_basename_for_linux_paths(app, tabs, tmp_path):
+    viewer = _Viewer(str(tmp_path / "clip.mp4"))
+    tabs.show_viewer(viewer)
+    assert tabs.tabs.tabText(0) == "clip"
+
+
 def test_leaving_a_tab_pauses_its_video(app, tabs):
     a, b = _Viewer("a.mp4"), _Viewer("b.mp4")
     tabs.show_viewer(a)
@@ -139,6 +145,15 @@ class TestMainWindowFindsTheViewer:
         me._viewers[gui._viewer_key(r"D:\movies\a.mp4")] = v
         assert gui._viewer_for(me, "D:/movies/a.mp4") is v
         assert gui._viewer_for(me, r"D:\movies\b.mp4") is None
+
+    def test_linux_paths_keep_posix_identity(self, gui, app, tmp_path):
+        first = str(tmp_path / "a.mp4")
+        second = str(tmp_path / "b.mp4")
+        me = types.SimpleNamespace(_viewers={}, _viewer_key=gui._viewer_key)
+        v = _Viewer(first)
+        me._viewers[gui._viewer_key(first)] = v
+        assert gui._viewer_for(me, first) is v
+        assert gui._viewer_for(me, second) is None
 
     def test_a_deleted_viewer_is_forgotten(self, gui, app):
         import shiboken6

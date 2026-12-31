@@ -746,8 +746,12 @@ class SignalRunWorker(QThread):
                     continue
 
                 if patch:
-                    aod.merge_into_cache(vp, patch, log=self.log.emit)
-                    done += 1
+                    if aod.merge_into_cache(vp, patch, log=self.log.emit):
+                        done += 1
+                    else:
+                        self.log.emit(
+                            f"⚠️ {name}: {self.kind} analysis completed, "
+                            "but its result was not persisted to cache")
 
             if self._cancel_flag.is_set():
                 self.log.emit("⏹️ On-demand run cancelled")
@@ -7648,7 +7652,8 @@ class VideoHighlighterGUI(QWidget):
 
     @staticmethod
     def _viewer_key(video_path):
-        return os.path.normcase(os.path.abspath(str(video_path or "")))
+        from modules.system.path_utils import path_comparison_key
+        return path_comparison_key(str(video_path or ""))
 
     def _viewer_for(self, video_path):
         """The viewer already built for ``video_path`` (a tab, or closed and

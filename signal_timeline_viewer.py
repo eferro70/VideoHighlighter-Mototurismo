@@ -3564,6 +3564,7 @@ class SignalTimelineWindow(QMainWindow):
                 print(f"❌ {kind} analysis failed: {result}")
             return
 
+        persistence_note = ""
         if kind == "motion":
             # One pass yields several signals; fold and enable their layers.
             # Its shots only when the frame-accurate ones are not there.
@@ -3576,7 +3577,7 @@ class SignalTimelineWindow(QMainWindow):
             self.cache_data["motion_peaks"] = result.get("motion_peaks", [])
             self.cache_data["motion_curve"] = result.get("motion_curve")
             self.cache_data["motion_stops"] = result.get("motion_stops", [])
-            self._merge_into_cache_file(patch)
+            persisted = self._merge_into_cache_file(patch)
             for layer in ("scenes", "motion_events", "motion_peaks", "motion_stops"):
                 self._enable_layer_and_reload(layer)
             if row:
@@ -3586,17 +3587,22 @@ class SignalTimelineWindow(QMainWindow):
                     f"✓ {shots}, "
                     f"{len(result.get('motion_peaks', []))} peaks, "
                     f"{len(result.get('motion_stops', []))} sudden stops")
+            if not persisted:
+                persistence_note = " · ⚠ not saved (kept in memory)"
         elif kind == "shots":
             self.cache_data["scenes"] = result.get("scenes", [])
             self.cache_data["scenes_source"] = result.get("scenes_source")
-            self._merge_into_cache_file(dict(result or {}))
+            persisted = self._merge_into_cache_file(dict(result or {}))
             self._enable_layer_and_reload("scenes")
             if row:
-                row["status"].setText(f"✓ {len(result.get('scenes', []))} shots, frame-accurate")
+                row["status"].setText(
+                    f"✓ {len(result.get('scenes', []))} shots, frame-accurate")
+            if not persisted:
+                persistence_note = " · ⚠ not saved (kept in memory)"
         elif kind == "audio":
             self.cache_data["audio_peaks"] = result.get("audio_peaks", [])
             self.cache_data["audio"] = result.get("audio", {})
-            self._merge_into_cache_file(result)
+            persisted = self._merge_into_cache_file(result)
             wf = (result.get("audio") or {}).get("waveform")
             if wf:
                 self.waveform = wf
@@ -3604,6 +3610,8 @@ class SignalTimelineWindow(QMainWindow):
             self._enable_layer_and_reload("audio_peaks")
             if row:
                 row["status"].setText(f"✓ {len(result.get('audio_peaks', []))} peaks")
+            if not persisted:
+                persistence_note = " · ⚠ not saved (kept in memory)"
         elif kind == "expressions":
             # Not folded into the cache file: the scan keeps its own, which the
             # pipeline, the rules and the report already read.
@@ -3626,26 +3634,40 @@ class SignalTimelineWindow(QMainWindow):
         elif kind == "actions":
             self.cache_data["actions"] = result
             self.cache_data["actions_all"] = result
-            self._merge_into_cache_file({"actions": result, "actions_all": result})
+            persisted = self._merge_into_cache_file(
+                {"actions": result, "actions_all": result})
             self._enable_layer_and_reload("actions")
             if row:
                 row["status"].setText(f"✓ {len(result)} detections")
+            if not persisted:
+                persistence_note = " · ⚠ not saved (kept in memory)"
         elif kind == "objects":
             self.cache_data["objects"] = result
-            self._merge_into_cache_file({"objects": result})
+            persisted = self._merge_into_cache_file({"objects": result})
             self._enable_layer_and_reload("objects")
             if row:
                 row["status"].setText(f"✓ {len(result)} seconds")
+            if not persisted:
+                persistence_note = " · ⚠ not saved (kept in memory)"
         else:  # transcript
             self.cache_data["transcript"] = result
-            self._merge_into_cache_file({"transcript": result})
+            persisted = self._merge_into_cache_file({"transcript": result})
             self._enable_layer_and_reload("transcript")
             self._refresh_transcript_panel(result.get("segments", []))
             if row:
                 row["status"].setText(f"✓ {len(result.get('segments', []))} segments")
+            if not persisted:
+                persistence_note = " · ⚠ not saved (kept in memory)"
             # If keywords were already typed, mark them on the fresh transcript.
             if self.analyze_transcript_kw.text().strip():
                 self._apply_transcript_keywords()
+
+        if persistence_note:
+            if row:
+                row["status"].setText(row["status"].text() + persistence_note)
+            self.statusBar().showMessage(
+                f"{kind.title()} analysis completed, but could not be saved to "
+                "cache; the result remains in memory.", 8000)
 
         # action_types / object_classes may have grown — refresh the status line.
         self.action_types = self.signal_scene.action_types
@@ -3670,10 +3692,19 @@ class SignalTimelineWindow(QMainWindow):
             self.label_panel.refresh_labels()
         row = self._analyze_rows.get("transcript")
         if row:
+            status = row["status"].text()
+            persistence_warning = "⚠ not saved (kept in memory)"
+            warning_suffix = (
+                f" · {persistence_warning}"
+                if persistence_warning in status else ""
+            )
             if kws:
                 hits = sc._nav_timestamps_transcript()
-                row["status"].setText(f"⌕ {len(hits)} match(es)")
-            elif not row["status"].text().startswith("✓"):
+                row["status"].setText(
+                    f"⌕ {len(hits)} match(es){warning_suffix}")
+            elif warning_suffix:
+                row["status"].setText(persistence_warning)
+            elif not status.startswith("✓"):
                 row["status"].setText("")
 
     def _enable_layer_and_reload(self, layer_name):
@@ -3708,7 +3739,7 @@ class SignalTimelineWindow(QMainWindow):
         except Exception as e:
             print(f"⚠️ Could not refresh transcript panel: {e}")
 
-    def _merge_into_cache_file(self, patch: dict):
+    def _merge_into_cache_file(self, patch: dict) -> bool:
         """Fold `patch` into this video's on-disk cache via the shared per-signal
         fold (`analysis_ondemand.merge_into_cache`) — the one path both surfaces
         use. It updates every matching cache file (not just the first, which
@@ -3716,7 +3747,8 @@ class SignalTimelineWindow(QMainWindow):
         `<hash>.cache.json` from the current in-memory cache_data when there's
         none yet."""
         from modules.report.analysis_ondemand import merge_into_cache
-        merge_into_cache(self.video_path, patch, seed=self.cache_data, log=print)
+        return merge_into_cache(
+            self.video_path, patch, seed=self.cache_data, log=print)
 
     @staticmethod
     def _toolbar_separator():
