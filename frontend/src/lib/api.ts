@@ -1078,18 +1078,122 @@ export interface LibraryMomentDetail extends LibraryMoment {
   versions: LibraryMomentVersion[]
 }
 
+export interface PendingMomentProposalEvidence {
+  event_type: string
+  source: string
+  timestamp_seconds: number
+  state: "present" | "occluded" | "absent" | "unknown"
+  confidence?: number | null
+  [key: string]: unknown
+}
+
+export interface PendingMomentProposal {
+  snapshot_id: string
+  video_id: string
+  proposal_key: string
+  proposal: {
+    event_type: string
+    source: string
+    observed_start_seconds: number
+    observed_end_seconds: number
+    title: string
+    categories: { category: string; role: "primary" | "secondary" }[]
+    evidence: PendingMomentProposalEvidence[]
+    confidence_band: "high" | "intermediate" | "low"
+  }
+  compatible_moment_ids: string[]
+  unavailable_moment_ids: string[]
+  matching_status: "candidates_known" | "historical_tolerance_missing"
+  created_at: string
+}
+
+export class LibraryApiError extends Error {
+  readonly status: number
+  readonly unavailable_moment_ids: string[]
+
+  constructor(message: string, status: number, unavailableMomentIds: string[] = []) {
+    super(message)
+    this.name = "LibraryApiError"
+    this.status = status
+    this.unavailable_moment_ids = unavailableMomentIds
+  }
+}
+
 async function libraryRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${SIDECAR_BASE}${path}`, init)
-  const payload = await response.json()
+  let payload: { detail?: unknown } | null = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
   if (!response.ok) {
     const detail = payload?.detail
-    throw new Error(typeof detail === "string" ? detail : `Library request failed (${response.status})`)
+    const message = typeof detail === "string"
+      ? detail
+      : detail && typeof detail === "object" && "message" in detail
+        && typeof detail.message === "string"
+        ? detail.message
+        : `Library request failed (${response.status})`
+    const unavailable = detail && typeof detail === "object"
+      && "unavailable_moment_ids" in detail
+      && Array.isArray(detail.unavailable_moment_ids)
+      ? detail.unavailable_moment_ids.filter((value): value is string => typeof value === "string")
+      : []
+    throw new LibraryApiError(message, response.status, unavailable)
   }
   return payload as T
 }
 
 export async function getVideoMoments(videoId: string): Promise<{ moments: LibraryMoment[] }> {
   return libraryRequest(`/library/videos/${encodeURIComponent(videoId)}/moments`)
+}
+
+export async function getPendingMomentProposals(
+  videoId?: string,
+): Promise<{ proposals: PendingMomentProposal[] }> {
+  const query = videoId ? `?video_id=${encodeURIComponent(videoId)}` : ""
+  return libraryRequest(`/library/pending-moment-proposals${query}`)
+}
+
+export interface ResolvePendingMomentProposalInput {
+  decision: "approve" | "reject" | "associate"
+  moment_id?: string
+  start_seconds?: number
+  end_seconds?: number
+  title?: string
+  categories?: { category: string; role: "primary" | "secondary" }[]
+}
+
+export interface PendingMomentProposalResolutionResponse {
+  resolution: {
+    snapshot_id: string
+    video_id: string
+    proposal_key: string
+    decision: "associated" | "discarded"
+    resolution_action?: "approve" | "associate" | "reject" | null
+    moment_id: string | null
+    actor: string
+    resolved_at: string
+  }
+  action: "approve" | "reject" | "associate"
+  moment: LibraryMomentDetail | null
+  unavailable_moment_ids: string[]
+}
+
+export async function resolvePendingMomentProposal(
+  snapshotId: string,
+  proposalKey: string,
+  input: ResolvePendingMomentProposalInput,
+): Promise<PendingMomentProposalResolutionResponse> {
+  return libraryRequest(
+    `/library/pending-moment-proposals/${encodeURIComponent(snapshotId)}/${encodeURIComponent(proposalKey)}/resolve`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ actor: "user", ...input }),
+    },
+  )
 }
 
 export async function getMoment(momentId: string): Promise<{ moment: LibraryMomentDetail }> {

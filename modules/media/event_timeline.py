@@ -14,6 +14,9 @@ from typing import Iterable
 
 _OBSERVATION_STATES = {"present", "occluded", "absent", "unknown"}
 _GAP_KINDS = {"occluded", "unknown", "mixed", "unobserved"}
+# Production snapshots use a 2-second gap; 5 seconds caps older supported
+# timelines while preventing unbounded gaps from merging separate events.
+MAX_EVENT_GAP_SECONDS = 5.0
 
 
 def _text(value: str, field: str) -> str:
@@ -245,6 +248,11 @@ def group_event_observations(
     may be retained inside a candidate, but never become positive detections.
     """
     max_gap = _time(max_gap_seconds, "max_gap_seconds")
+    if max_gap <= 0 or max_gap > MAX_EVENT_GAP_SECONDS:
+        raise ValueError(
+            f"max_gap_seconds must be greater than 0 and no more than "
+            f"{MAX_EVENT_GAP_SECONDS:g}"
+        )
     items = tuple(observations)
     if any(not isinstance(item, EventObservation) for item in items):
         raise TypeError("observations must contain EventObservation objects")

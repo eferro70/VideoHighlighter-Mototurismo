@@ -288,11 +288,14 @@ def run_job(conn, job: dict, cancel_evt, pause_evt, preview_flag) -> None:
             from modules.mototurismo.analysis.coverage_recorder import CoverageEvidenceRecorder
 
             coverage_recorder = CoverageEvidenceRecorder()
-            from modules.mototurismo.analysis.worker_persistence import persist_worker_analysis
+            from modules.mototurismo.analysis.worker_persistence import (
+                persist_worker_analysis_with_reporting,
+            )
 
             def persist_callback(**kwargs):
-                result = persist_worker_analysis(coverage_recorder, **kwargs)
-                log_fn(f"📚 Snapshot persisted: {result.snapshot_id}")
+                persist_worker_analysis_with_reporting(
+                    coverage_recorder, log_fn, **kwargs
+                )
 
             try:
                 output = run_highlighter(

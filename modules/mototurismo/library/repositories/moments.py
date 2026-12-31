@@ -6,6 +6,7 @@ import json
 import math
 import sqlite3
 import uuid
+from contextlib import nullcontext
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -120,6 +121,7 @@ class MomentRepository:
         actor: str = "system",
         moment_id: str | None = None,
         version_id: str | None = None,
+        _transactional: bool = True,
     ) -> Moment:
         video_id = _required_text(video_id, "video_id")
         snapshot_id = _required_text(snapshot_id, "snapshot_id")
@@ -137,7 +139,8 @@ class MomentRepository:
         identifier = _required_text(moment_id, "moment_id") if moment_id else str(uuid.uuid4())
         version_identifier = _required_text(version_id, "version_id") if version_id else str(uuid.uuid4())
 
-        with transaction(self.connection):
+        context = transaction(self.connection) if _transactional else nullcontext()
+        with context:
             snapshot = self.connection.execute(
                 """
                 SELECT 1 FROM analysis_snapshots
@@ -350,13 +353,19 @@ class MomentRepository:
         return result
 
     def set_review_status(
-        self, moment_id: str, status: str, *, actor: str
+        self,
+        moment_id: str,
+        status: str,
+        *,
+        actor: str,
+        _transactional: bool = True,
     ) -> Moment:
         actor = _required_text(actor, "actor")
         if status not in {"approved", "rejected", "pending_review"}:
             raise ValueError("review status is invalid")
         now = utc_now()
-        with transaction(self.connection):
+        context = transaction(self.connection) if _transactional else nullcontext()
+        with context:
             moment = self.get(moment_id)
             if moment is None:
                 raise KeyError(f"Unknown moment: {moment_id}")
@@ -398,6 +407,7 @@ class MomentRepository:
         confidence_band: str = "intermediate",
         actor: str = "system",
         version_id: str | None = None,
+        _transactional: bool = True,
     ) -> Moment:
         """Attach a newly matched analysis to an existing identity.
 
@@ -419,7 +429,8 @@ class MomentRepository:
         identifier = _required_text(version_id, "version_id") if version_id else str(uuid.uuid4())
         now = utc_now()
 
-        with transaction(self.connection):
+        context = transaction(self.connection) if _transactional else nullcontext()
+        with context:
             moment = self.get(moment_id)
             if moment is None:
                 raise KeyError(f"Unknown moment: {moment_id}")

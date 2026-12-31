@@ -3,7 +3,7 @@ import sqlite3
 
 import pytest
 
-from modules.mototurismo.library.database import connect_database
+from modules.mototurismo.library.database import connect_database, migrate
 from modules.mototurismo.library.errors import MigrationError
 from modules.mototurismo.library.migrations import MIGRATIONS
 from modules.mototurismo.library.moment_entities import (
@@ -14,26 +14,32 @@ from modules.mototurismo.library.moment_entities import (
 )
 
 
-def _active_snapshot(connection, tmp_path):
+def _active_snapshot(
+    connection,
+    tmp_path,
+    *,
+    video_id="video-moments",
+    snapshot_id="snapshot-moments",
+):
     from modules.mototurismo.library.repositories.video_assets import VideoAssetRepository
     from modules.mototurismo.library.repositories.analysis_snapshots import AnalysisSnapshotRepository
 
     video = VideoAssetRepository(connection).create(
-        "original.mp4",
-        content_fingerprint="source-fingerprint",
-        video_id="video-moments",
+        f"{video_id}.mp4",
+        content_fingerprint=f"source-fingerprint-{video_id}",
+        video_id=video_id,
     )
-    payload_path = tmp_path / "moments-analysis.json"
+    payload_path = tmp_path / f"{snapshot_id}-analysis.json"
     payload_path.write_text(json.dumps({
         "snapshot_schema": "mototurismo-analysis/1",
-        "snapshot_id": "snapshot-moments",
+        "snapshot_id": snapshot_id,
         "video_id": video.id,
-        "source": {"content_fingerprint": "source-fingerprint"},
+        "source": {"content_fingerprint": f"source-fingerprint-{video_id}"},
         "analysis": {
-            "snapshot_id": "snapshot-moments",
+            "snapshot_id": snapshot_id,
             "video_id": video.id,
             "pipeline_version": "test",
-            "analysis_key": "analysis-test",
+            "analysis_key": f"analysis-{snapshot_id}",
         },
         "payload": {"video_metadata": {"duration": 60.0}},
     }), encoding="utf-8")
@@ -42,13 +48,46 @@ def _active_snapshot(connection, tmp_path):
         video_id=video.id,
         schema_version="mototurismo-analysis/1",
         pipeline_version="test",
-        analysis_key="analysis-test",
+        analysis_key=f"analysis-{snapshot_id}",
         payload_ref=payload_path,
-        source_fingerprint="source-fingerprint",
-        snapshot_id="snapshot-moments",
+        source_fingerprint=f"source-fingerprint-{video_id}",
+        snapshot_id=snapshot_id,
     )
     snapshot = repository.complete(repository.validate(snapshot.id))
     return video, snapshot
+
+
+def _additional_snapshot(connection, tmp_path, video, snapshot_id):
+    from modules.mototurismo.library.repositories.analysis_snapshots import (
+        AnalysisSnapshotRepository,
+    )
+
+    fingerprint = video.content_fingerprint
+    payload_path = tmp_path / f"{snapshot_id}-analysis.json"
+    payload_path.write_text(json.dumps({
+        "snapshot_schema": "mototurismo-analysis/1",
+        "snapshot_id": snapshot_id,
+        "video_id": video.id,
+        "source": {"content_fingerprint": fingerprint},
+        "analysis": {
+            "snapshot_id": snapshot_id,
+            "video_id": video.id,
+            "pipeline_version": "test",
+            "analysis_key": f"analysis-{snapshot_id}",
+        },
+        "payload": {"video_metadata": {"duration": 60.0}},
+    }), encoding="utf-8")
+    repository = AnalysisSnapshotRepository(connection)
+    snapshot = repository.create(
+        video_id=video.id,
+        schema_version="mototurismo-analysis/1",
+        pipeline_version="test",
+        analysis_key=f"analysis-{snapshot_id}",
+        payload_ref=payload_path,
+        source_fingerprint=fingerprint,
+        snapshot_id=snapshot_id,
+    )
+    return repository.complete(repository.validate(snapshot.id))
 
 
 def _insert_moment_and_version(connection):
@@ -101,6 +140,297 @@ def test_migration_nine_is_applied_and_creates_evidence_details_schema(tmp_path)
         }
         assert "details_json" in evidence_columns
 
+
+def test_migration_fifteen_adds_resolution_action_preserving_existing_rows(tmp_path):
+    connection = sqlite3.connect(tmp_path / "v14-upgrade.sqlite3")
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute(
+        """
+        CREATE TABLE schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            checksum TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        )
+        """
+    )
+    try:
+        for migration in MIGRATIONS[:-1]:
+            migration.upgrade(connection)
+            connection.execute(
+                "INSERT INTO schema_migrations(version, name, checksum, applied_at) "
+                "VALUES (?, ?, ?, '2026-01-01T00:00:00+00:00')",
+                (migration.VERSION, migration.NAME, migration.checksum()),
+            )
+        connection.commit()
+        video, snapshot = _active_snapshot(connection, tmp_path)
+        _insert_moment_and_version(connection)
+        connection.execute(
+            """
+            INSERT INTO pending_moment_proposals(
+                snapshot_id, video_id, proposal_key, proposal_json,
+                compatible_moment_ids_json, matching_status, created_at
+            ) VALUES (?, ?, 'legacy-v14', '{}', '["moment-1"]', 'candidates_known', 'now')
+            """,
+            (snapshot.id, video.id),
+        )
+        connection.execute(
+            """
+            INSERT INTO moment_proposal_resolutions(
+                snapshot_id, video_id, proposal_key, decision, moment_id, actor, resolved_at
+            ) VALUES (?, ?, 'legacy-v14', 'associated', 'moment-1', 'user', 'now')
+            """,
+            (snapshot.id, video.id),
+        )
+        connection.commit()
+
+        migrate(connection)
+        assert tuple(connection.execute(
+            "SELECT version, name FROM schema_migrations ORDER BY version DESC LIMIT 1"
+        ).fetchone()) == (15, "moment_proposal_resolution_action")
+        row = connection.execute(
+            """
+            SELECT decision, resolution_action, moment_id
+            FROM moment_proposal_resolutions
+            WHERE snapshot_id = ? AND proposal_key = 'legacy-v14'
+            """,
+            (snapshot.id,),
+        ).fetchone()
+        assert dict(row) == {
+            "decision": "associated",
+            "resolution_action": None,
+            "moment_id": "moment-1",
+        }
+        # Action guard blocks inconsistent (decision, resolution_action) pairs.
+        connection.execute(
+            """
+            INSERT INTO pending_moment_proposals(
+                snapshot_id, video_id, proposal_key, proposal_json,
+                compatible_moment_ids_json, matching_status, created_at
+            ) VALUES (?, ?, 'guard-check', '{}', '["moment-1"]', 'candidates_known', 'now')
+            """,
+            (snapshot.id, video.id),
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="resolution_action must match decision"):
+            connection.execute(
+                """
+                INSERT INTO moment_proposal_resolutions(
+                    snapshot_id, video_id, proposal_key, decision,
+                    resolution_action, moment_id, actor, resolved_at
+                ) VALUES (?, ?, 'guard-check', 'discarded', 'approve', NULL, 'user', 'now')
+                """,
+                (snapshot.id, video.id),
+            )
+    finally:
+        connection.close()
+
+
+def test_migrations_eleven_through_fourteen_are_registered_in_order():
+    assert tuple(migration.VERSION for migration in MIGRATIONS) == tuple(range(1, 16))
+    assert tuple(migration.NAME for migration in MIGRATIONS[-5:]) == (
+        "moment_proposal_matches",
+        "pending_moment_proposals",
+        "moment_proposal_resolution",
+        "legacy_pending_proposals",
+        "moment_proposal_resolution_action",
+    )
+
+
+
+
+def test_migration_fourteen_upgrades_v13_schema_without_foreign_key_errors(tmp_path):
+    connection = sqlite3.connect(tmp_path / "v13-upgrade.sqlite3")
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute(
+        """
+        CREATE TABLE schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            checksum TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        )
+        """
+    )
+    try:
+        for migration in MIGRATIONS[:13]:
+            migration.upgrade(connection)
+            connection.execute(
+                """
+                INSERT INTO schema_migrations(version, name, checksum, applied_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (migration.VERSION, migration.NAME, migration.checksum(), "test"),
+            )
+        connection.commit()
+        video, snapshot = _active_snapshot(connection, tmp_path)
+        _insert_moment_and_version(connection)
+        connection.execute(
+            """
+            INSERT INTO pending_moment_proposals(
+                snapshot_id, video_id, proposal_key, proposal_json,
+                compatible_moment_ids_json, created_at
+            ) VALUES (?, ?, 'preserved-proposal', '{"event_type":"fire"}', '["moment-1"]', 'old')
+            """,
+            (snapshot.id, video.id),
+        )
+        connection.execute(
+            """
+            INSERT INTO moment_proposal_resolutions(
+                snapshot_id, video_id, proposal_key, decision, moment_id,
+                actor, resolved_at
+            ) VALUES (?, ?, 'preserved-proposal', 'associated', 'moment-1', 'reviewer', 'old')
+            """,
+            (snapshot.id, video.id),
+        )
+        migration = MIGRATIONS[13]
+        migration.upgrade(connection)
+        connection.execute(
+            """
+            INSERT INTO schema_migrations(version, name, checksum, applied_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (migration.VERSION, migration.NAME, migration.checksum(), "test"),
+        )
+
+        pending_sql = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' "
+            "AND name = 'pending_moment_proposals'"
+        ).fetchone()["sql"]
+        assert "matching_status" in pending_sql
+        assert "historical_tolerance_missing" in pending_sql
+        assert "json_array_length(compatible_moment_ids_json) = 0" in pending_sql
+        preserved_pending = connection.execute(
+            "SELECT proposal_key, matching_status, compatible_moment_ids_json "
+            "FROM pending_moment_proposals WHERE snapshot_id = ?",
+            (snapshot.id,),
+        ).fetchone()
+        assert tuple(preserved_pending) == (
+            "preserved-proposal", "candidates_known", '["moment-1"]'
+        )
+        preserved_resolution = connection.execute(
+            "SELECT decision, moment_id, actor, resolved_at "
+            "FROM moment_proposal_resolutions WHERE snapshot_id = ?",
+            (snapshot.id,),
+        ).fetchone()
+        assert tuple(preserved_resolution) == (
+            "associated", "moment-1", "reviewer", "old"
+        )
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert tuple(connection.execute(
+            "SELECT version, name FROM schema_migrations ORDER BY version DESC LIMIT 1"
+        ).fetchone()) == (14, "legacy_pending_proposals")
+        foreign_keys = connection.execute(
+            "PRAGMA foreign_key_list(moment_proposal_resolutions)"
+        ).fetchall()
+        pairs_by_table = {}
+        for row in foreign_keys:
+            pairs_by_table.setdefault(row["table"], set()).add(
+                (row["from"], row["to"])
+            )
+        assert pairs_by_table["pending_moment_proposals"] == {
+            ("snapshot_id", "snapshot_id"),
+            ("video_id", "video_id"),
+            ("proposal_key", "proposal_key"),
+        }
+        assert pairs_by_table["moments"] == {
+            ("moment_id", "id"), ("video_id", "video_id")
+        }
+    finally:
+        connection.close()
+
+
+def test_migration_fourteen_failure_rolls_back_all_ddl_and_copies(tmp_path):
+    connection = sqlite3.connect(tmp_path / "v13-failed-upgrade.sqlite3")
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute(
+        """
+        CREATE TABLE schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            checksum TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        )
+        """
+    )
+    try:
+        for migration in MIGRATIONS[:13]:
+            migration.upgrade(connection)
+            connection.execute(
+                """
+                INSERT INTO schema_migrations(version, name, checksum, applied_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (migration.VERSION, migration.NAME, migration.checksum(), "test"),
+            )
+        connection.commit()
+        video, snapshot = _active_snapshot(connection, tmp_path)
+        _insert_moment_and_version(connection)
+        connection.execute(
+            """
+            INSERT INTO pending_moment_proposals(
+                snapshot_id, video_id, proposal_key, proposal_json,
+                compatible_moment_ids_json, created_at
+            ) VALUES (?, ?, 'rollback-proposal', '{"event_type":"x"}', '["moment-1"]', 'old')
+            """,
+            (snapshot.id, video.id),
+        )
+        connection.execute(
+            """
+            CREATE TABLE migration_v14_failure_guard (
+                snapshot_id TEXT NOT NULL,
+                proposal_key TEXT NOT NULL,
+                FOREIGN KEY (snapshot_id, proposal_key)
+                    REFERENCES moment_proposal_resolutions(snapshot_id, proposal_key)
+                    ON DELETE RESTRICT
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO moment_proposal_resolutions(
+                snapshot_id, video_id, proposal_key, decision, moment_id,
+                actor, resolved_at
+            ) VALUES (?, ?, 'rollback-proposal', 'associated', 'moment-1', 'reviewer', 'old')
+            """,
+            (snapshot.id, video.id),
+        )
+        connection.execute(
+            "INSERT INTO migration_v14_failure_guard VALUES (?, 'rollback-proposal')",
+            (snapshot.id,),
+        )
+        connection.commit()
+
+        with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY constraint failed"):
+            migrate(connection)
+
+        tables = {
+            row["name"] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        assert "pending_moment_proposals_v14" not in tables
+        assert "moment_proposal_resolutions_v14" not in tables
+        assert "pending_moment_proposals" in tables
+        assert "moment_proposal_resolutions" in tables
+        assert connection.execute(
+            "SELECT COUNT(*) FROM pending_moment_proposals "
+            "WHERE snapshot_id = ? AND proposal_key = 'rollback-proposal'",
+            (snapshot.id,),
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM moment_proposal_resolutions "
+            "WHERE snapshot_id = ? AND proposal_key = 'rollback-proposal'",
+            (snapshot.id,),
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT MAX(version) FROM schema_migrations"
+        ).fetchone()[0] == 13
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        connection.close()
 
 
 def _create_legacy_editorial_library_database(path, tmp_path):
@@ -211,7 +541,7 @@ def test_legacy_editorial_moments_migration_is_preserved_and_extended(tmp_path):
         latest = connection.execute(
             "SELECT version, name FROM schema_migrations ORDER BY version DESC LIMIT 1"
         ).fetchone()
-        assert tuple(latest) == (10, "import_legacy_library_moments")
+        assert tuple(latest) == (15, "moment_proposal_resolution_action")
 
         moment = connection.execute(
             """
@@ -308,7 +638,7 @@ def test_legacy_v8_record_detects_current_schema_before_v9_is_recorded(tmp_path)
         ).fetchone()[0] == video.id
         assert tuple(connection.execute(
             "SELECT version, name FROM schema_migrations ORDER BY version DESC LIMIT 1"
-        ).fetchone()) == (10, "import_legacy_library_moments")
+        ).fetchone()) == (15, "moment_proposal_resolution_action")
         assert connection.execute(
             "SELECT COUNT(*) FROM legacy_moment_imports"
         ).fetchone()[0] == 1
@@ -405,7 +735,7 @@ def test_legacy_v8_record_does_not_replay_existing_review_schema(tmp_path):
         ).fetchone()[0] == 1
         assert tuple(connection.execute(
             "SELECT version, name FROM schema_migrations ORDER BY version DESC LIMIT 1"
-        ).fetchone()) == (10, "import_legacy_library_moments")
+        ).fetchone()) == (15, "moment_proposal_resolution_action")
 
 
 def test_moment_version_requires_completed_validated_snapshot(tmp_path):
@@ -474,6 +804,309 @@ def test_one_primary_category_per_version(tmp_path):
         connection.execute(
             "INSERT INTO moment_categories(moment_version_id, category, role) VALUES ('version-1', 'paisagens', 'secondary')"
         )
+
+
+
+def test_snapshot_moment_proposal_integrity_constraints(tmp_path):
+    with connect_database(tmp_path / "library.sqlite3") as connection:
+        video, snapshot = _active_snapshot(connection, tmp_path)
+        other_video, other_snapshot = _active_snapshot(
+            connection,
+            tmp_path,
+            video_id="video-other",
+            snapshot_id="snapshot-other",
+        )
+        _insert_moment_and_version(connection)
+        connection.execute(
+            """
+            INSERT INTO moments(id, video_id, review_status, created_at, updated_at)
+            VALUES ('moment-unlisted', ?, 'pending_review', 'now', 'now')
+            """,
+            (video.id,),
+        )
+        connection.execute(
+            """
+            INSERT INTO moment_versions(
+                id, moment_id, video_id, snapshot_id, version_number,
+                observed_start_seconds, observed_end_seconds,
+                suggested_start_seconds, suggested_end_seconds,
+                current_start_seconds, current_end_seconds,
+                suggested_title, current_title, confidence_band, created_at
+            ) VALUES (
+                'version-unlisted', 'moment-unlisted', ?, ?, 1,
+                20, 24, 20, 24, 20, 24, 'Unlisted', 'Unlisted', 'low', 'now'
+            )
+            """,
+            (video.id, snapshot.id),
+        )
+        connection.execute(
+            "UPDATE moments SET current_version_id = 'version-unlisted' "
+            "WHERE id = 'moment-unlisted'"
+        )
+        connection.execute(
+            """
+            INSERT INTO moments(id, video_id, review_status, created_at, updated_at)
+            VALUES ('moment-other', ?, 'pending_review', 'now', 'now')
+            """,
+            (other_video.id,),
+        )
+        connection.execute(
+            """
+            INSERT INTO moment_versions(
+                id, moment_id, video_id, snapshot_id, version_number,
+                observed_start_seconds, observed_end_seconds,
+                suggested_start_seconds, suggested_end_seconds,
+                current_start_seconds, current_end_seconds,
+                suggested_title, current_title, confidence_band, created_at
+            ) VALUES (
+                'version-other', 'moment-other', ?, ?, 1,
+                1, 2, 1, 2, 1, 2, 'Other', 'Other', 'low', 'now'
+            )
+            """,
+            (other_video.id, other_snapshot.id),
+        )
+        connection.execute(
+            "UPDATE moments SET current_version_id = 'version-other' "
+            "WHERE id = 'moment-other'"
+        )
+        same_video_other_snapshot = _additional_snapshot(
+            connection, tmp_path, video, "snapshot-same-video-other"
+        )
+
+        association = (
+            snapshot.id, video.id, "proposal-key-1", "moment-1", "now"
+        )
+        connection.execute(
+            """
+            INSERT INTO moment_proposal_matches(
+                snapshot_id, video_id, proposal_key, moment_id, matched_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            association,
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                """
+                INSERT INTO moment_proposal_matches(
+                    snapshot_id, video_id, proposal_key, moment_id, matched_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (*association[:2], "proposal-key-1", "moment-1", "later"),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                """
+                INSERT INTO moment_proposal_matches(
+                    snapshot_id, video_id, proposal_key, moment_id, matched_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (snapshot.id, video.id, "proposal-key-2", "moment-1", "later"),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                """
+                INSERT INTO moment_proposal_matches(
+                    snapshot_id, video_id, proposal_key, moment_id, matched_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    snapshot.id, other_video.id, "wrong-snapshot-video",
+                    "moment-1", "later",
+                ),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                """
+                INSERT INTO moment_proposal_matches(
+                    snapshot_id, video_id, proposal_key, moment_id, matched_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    snapshot.id, video.id, "wrong-moment-video",
+                    "moment-other", "later",
+                ),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="version from its snapshot"):
+            connection.execute(
+                """
+                INSERT INTO moment_proposal_matches(
+                    snapshot_id, video_id, proposal_key, moment_id, matched_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    same_video_other_snapshot.id, video.id,
+                    "wrong-version-snapshot", "moment-1", "later",
+                ),
+            )
+
+        connection.execute(
+            """
+            INSERT INTO pending_moment_proposals(
+                snapshot_id, video_id, proposal_key, proposal_json,
+                compatible_moment_ids_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                snapshot.id, video.id, "pending-key", '{"event_type":"x"}',
+                '["moment-1"]', "now",
+            ),
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                """
+                INSERT INTO pending_moment_proposals(
+                    snapshot_id, video_id, proposal_key, proposal_json,
+                    compatible_moment_ids_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    snapshot.id, video.id, "pending-key", '{"event_type":"y"}',
+                    '["moment-1"]', "later",
+                ),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="pending moment proposals are immutable"):
+            connection.execute(
+                "UPDATE pending_moment_proposals SET proposal_json = '{}' "
+                "WHERE snapshot_id = ? AND proposal_key = 'pending-key'",
+                (snapshot.id,),
+            )
+        with pytest.raises(
+            sqlite3.IntegrityError,
+            match="pending proposal candidates must belong to its video",
+        ):
+            connection.execute(
+                """
+                INSERT INTO pending_moment_proposals(
+                    snapshot_id, video_id, proposal_key, proposal_json,
+                    compatible_moment_ids_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    snapshot.id, video.id, "wrong-video-candidate",
+                    '{"event_type":"x"}', '["moment-other"]', "later",
+                ),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="pending moment proposals are immutable"):
+            connection.execute(
+                "DELETE FROM pending_moment_proposals "
+                "WHERE snapshot_id = ? AND proposal_key = 'pending-key'",
+                (snapshot.id,),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="moment proposal matches are immutable"):
+            connection.execute(
+                "UPDATE moment_proposal_matches SET proposal_key = 'changed' "
+                "WHERE snapshot_id = ? AND proposal_key = 'proposal-key-1'",
+                (snapshot.id,),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="moment proposal matches are immutable"):
+            connection.execute(
+                "DELETE FROM moment_proposal_matches "
+                "WHERE snapshot_id = ? AND proposal_key = 'proposal-key-1'",
+                (snapshot.id,),
+            )
+
+        resolution = (
+            snapshot.id, video.id, "pending-key", "associated",
+            "moment-1", "reviewer", "now",
+        )
+        connection.execute(
+            """
+            INSERT INTO moment_proposal_resolutions(
+                snapshot_id, video_id, proposal_key, decision, moment_id,
+                actor, resolved_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            resolution,
+        )
+        with pytest.raises(
+            sqlite3.IntegrityError,
+            match="resolved moment must be one of the recorded candidates",
+        ):
+            connection.execute(
+                """
+                INSERT INTO moment_proposal_resolutions(
+                    snapshot_id, video_id, proposal_key, decision, moment_id,
+                    actor, resolved_at
+                ) VALUES (?, ?, 'pending-key', 'associated', 'moment-unlisted', 'reviewer', 'later')
+                """,
+                (snapshot.id, video.id),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                """
+                INSERT INTO moment_proposal_resolutions(
+                    snapshot_id, video_id, proposal_key, decision, moment_id,
+                    actor, resolved_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                resolution,
+            )
+        connection.execute(
+            """
+            INSERT INTO pending_moment_proposals(
+                snapshot_id, video_id, proposal_key, proposal_json,
+                compatible_moment_ids_json, matching_status, created_at
+            ) VALUES (?, ?, 'legacy-empty-key', '{"event_type":"x"}', '[]',
+                      'historical_tolerance_missing', 'now')
+            """,
+            (snapshot.id, video.id),
+        )
+        connection.execute(
+            """
+            INSERT INTO moment_proposal_resolutions(
+                snapshot_id, video_id, proposal_key, decision, moment_id,
+                actor, resolved_at
+            ) VALUES (?, ?, 'legacy-empty-key', 'associated', 'moment-1', 'reviewer', 'now')
+            """,
+            (snapshot.id, video.id),
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="source snapshot"):
+            connection.execute(
+                """
+                INSERT INTO moment_proposal_resolutions(
+                    snapshot_id, video_id, proposal_key, decision, moment_id,
+                    actor, resolved_at
+                ) VALUES (?, ?, 'legacy-empty-key', 'associated', 'moment-other', 'reviewer', 'later')
+                """,
+                (snapshot.id, video.id),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                """
+                INSERT INTO moment_proposal_resolutions(
+                    snapshot_id, video_id, proposal_key, decision, moment_id,
+                    actor, resolved_at
+                ) VALUES (?, ?, 'legacy-empty-key', 'discarded', NULL, 'reviewer', 'later')
+                """,
+                (snapshot.id, other_video.id),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute(
+                """
+                INSERT INTO moment_proposal_resolutions(
+                    snapshot_id, video_id, proposal_key, decision, moment_id,
+                    actor, resolved_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    snapshot.id, video.id, "pending-key", "associated",
+                    "moment-other", "reviewer", "later",
+                ),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="moment proposal resolutions are immutable"):
+            connection.execute(
+                "UPDATE moment_proposal_resolutions SET actor = 'changed' "
+                "WHERE snapshot_id = ? AND proposal_key = 'pending-key'",
+                (snapshot.id,),
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="moment proposal resolutions are immutable"):
+            connection.execute(
+                "DELETE FROM moment_proposal_resolutions "
+                "WHERE snapshot_id = ? AND proposal_key = 'pending-key'",
+                (snapshot.id,),
+            )
+
+        assert other_snapshot.video_id == other_video.id
 
 
 def test_rejected_moment_identity_is_independent_of_new_versions(tmp_path):

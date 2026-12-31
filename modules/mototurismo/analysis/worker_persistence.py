@@ -54,3 +54,40 @@ def persist_worker_analysis(
         coverage_run_id=coverage_run_id,
         coverage_stream_metadata=stream_metadata,
     )
+
+
+def persist_worker_analysis_with_reporting(
+    recorder,
+    log_fn,
+    video_path,
+    analysis_data: Mapping[str, Any],
+    analysis_parameters,
+    from_cache,
+):
+    """Persist analysis and report snapshot/generation outcomes distinctly."""
+    try:
+        result = persist_worker_analysis(
+            recorder,
+            video_path,
+            analysis_data,
+            analysis_parameters,
+            from_cache,
+        )
+    except Exception as exc:
+        log_fn(f"❌ Snapshot persistence failed; no snapshot was reported as persisted: {exc}")
+        raise
+
+    if result.moment_generation_error is not None:
+        log_fn(
+            f"📚 Snapshot persisted: {result.snapshot_id}; "
+            f"⚠️ moment generation failed: {result.moment_generation_error}"
+        )
+    else:
+        log_fn(
+            f"📚 Snapshot persisted: {result.snapshot_id}; "
+            f"moment generation completed "
+            f"({result.generated_moment_count} created, "
+            f"{result.existing_moment_count} already present, "
+            f"{len(result.withheld_moments)} withheld)"
+        )
+    return result

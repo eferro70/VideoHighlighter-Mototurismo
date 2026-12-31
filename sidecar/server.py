@@ -31,7 +31,10 @@ from modules.mototurismo.library.database import connect_database, connect_datab
 from modules.mototurismo.library.paths import database_path
 from modules.mototurismo.library.repositories.video_assets import VideoAssetRepository
 from modules.mototurismo.library.service import LibraryService
-from modules.mototurismo.moments.service import MomentService
+from modules.mototurismo.moments.service import (
+    MomentService,
+    ProposalResolutionConflict,
+)
 
 import argparse
 import asyncio
@@ -41,7 +44,7 @@ import sys
 import threading
 import traceback
 import uuid
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 # Make the project root importable whether run as ``python -m sidecar.server``
 # from source or as a frozen one-file binary (sys._MEIPASS layout).
@@ -100,6 +103,18 @@ class MomentReviewRequest(BaseModel):
     """Actor recorded for an explicit human review decision."""
 
     actor: str = "user"
+
+
+class MomentProposalResolutionRequest(BaseModel):
+    """Explicit review decision and optional proposal edits."""
+
+    actor: str = "user"
+    decision: Literal["approve", "reject", "associate"]
+    moment_id: str | None = None
+    start_seconds: float | None = None
+    end_seconds: float | None = None
+    title: str | None = None
+    categories: list[dict[str, str]] | None = None
 
 # The frontend is served from a Tauri custom scheme / localhost dev server; allow
 # any origin since we only ever bind to loopback.
@@ -825,6 +840,71 @@ async def library_list_video_moments(
 
     try:
         return _library_mutation_read(query)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/library/pending-moment-proposals")
+async def library_list_pending_moment_proposals(
+    video_id: str | None = None,
+) -> dict:
+    def query(service):
+        if video_id is not None and service.connection.execute(
+            "SELECT 1 FROM video_assets WHERE id = ?", (video_id,)
+        ).fetchone() is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        return {"proposals": service.list_pending_proposals(video_id=video_id)}
+
+    try:
+        return _library_mutation_read(query)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post(
+    "/library/pending-moment-proposals/{snapshot_id}/{proposal_key}/resolve"
+)
+async def library_resolve_pending_moment_proposal(
+    snapshot_id: str,
+    proposal_key: str,
+    request: MomentProposalResolutionRequest,
+) -> dict:
+    try:
+        def resolve(service):
+            resolution = service.resolve_pending_proposal(
+                snapshot_id,
+                proposal_key,
+                decision=request.decision,
+                actor=request.actor,
+                moment_id=request.moment_id,
+                start_seconds=request.start_seconds,
+                end_seconds=request.end_seconds,
+                title=request.title,
+                categories=request.categories,
+            )
+            moment_id = resolution.get("moment_id")
+            moment = service.get(moment_id) if moment_id else None
+            return {
+                "resolution": resolution,
+                "action": request.decision,
+                "moment": (
+                    _moment_dict(service, moment, include_history=True)
+                    if moment is not None else None
+                ),
+                "unavailable_moment_ids": [],
+            }
+
+        return _library_mutation(resolve)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProposalResolutionConflict as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": str(exc),
+                "unavailable_moment_ids": list(exc.unavailable_moment_ids),
+            },
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
