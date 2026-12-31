@@ -142,7 +142,9 @@ def test_groups_different_sources_and_event_types_independently():
     }
 
 
-@pytest.mark.parametrize("max_gap", [-1, float("nan"), float("inf"), True])
+@pytest.mark.parametrize(
+    "max_gap", [-1, 0, float("nan"), float("inf"), True, 5.01, 10_000]
+)
 def test_rejects_invalid_max_gap(max_gap):
     with pytest.raises((TypeError, ValueError)):
         group_event_observations([], max_gap_seconds=max_gap)

@@ -28,6 +28,7 @@ from modules.mototurismo.library.repositories.analysis_snapshots import (
 from modules.mototurismo.library.repositories.video_assets import (
     VideoAssetRepository,
 )
+from modules.mototurismo.moments.category_map import EVENT_CATEGORY_MAP
 
 _BLOCK_SIZE = 1024 * 1024
 
@@ -40,6 +41,10 @@ class SnapshotResult:
     payload_path: str
     reused_video_asset: bool
     previous_fingerprint: str | None
+    generated_moment_count: int = 0
+    existing_moment_count: int = 0
+    withheld_moments: tuple[tuple[str, str, str], ...] = ()
+    moment_generation_error: str | None = None
 
 
 def _fingerprint(path: Path) -> str:
@@ -128,6 +133,7 @@ def persist_cached_analysis(
     video_metadata: Mapping[str, Any] | None = None,
     coverage_run_id: str | None = None,
     coverage_stream_metadata: Mapping[str, Mapping[str, Any]] | None = None,
+    category_map: Mapping[str, str | Sequence[str]] | None = None,
 ) -> SnapshotResult:
     """Persist an existing compatible cache without running the video pipeline."""
     path = _normalise_path(video_path)
@@ -317,6 +323,35 @@ def persist_cached_analysis(
                 pass
         raise
 
+    generated_moment_count = 0
+    existing_moment_count = 0
+    withheld_moments: tuple[tuple[str, str, str], ...] = ()
+    moment_generation_error = None
+    try:
+        from modules.mototurismo.moments.service import MomentService
+
+        generation = MomentService(connection).generate_from_snapshot(
+            snapshot.id,
+            category_map=(
+                EVENT_CATEGORY_MAP if category_map is None else category_map
+            ),
+        )
+        generated_moment_count = len(generation.created_moments)
+        existing_moment_count = len(generation.existing_moment_ids)
+        withheld_moments = generation.generation.withheld
+        print(
+            f"Moment generation for snapshot {snapshot.id}: "
+            f"{generated_moment_count} created, "
+            f"{existing_moment_count} already present, "
+            f"{len(withheld_moments)} withheld."
+        )
+    except Exception as exc:
+        moment_generation_error = f"{type(exc).__name__}: {exc}"
+        print(
+            f"Moment generation failed for persisted snapshot {snapshot.id}: "
+            f"{moment_generation_error}"
+        )
+
     return SnapshotResult(
         video_id=asset.id,
         snapshot_id=snapshot_id,
@@ -324,6 +359,10 @@ def persist_cached_analysis(
         payload_path=str(payload_path),
         reused_video_asset=reused,
         previous_fingerprint=previous_fingerprint,
+        generated_moment_count=generated_moment_count,
+        existing_moment_count=existing_moment_count,
+        withheld_moments=withheld_moments,
+        moment_generation_error=moment_generation_error,
     )
 
 

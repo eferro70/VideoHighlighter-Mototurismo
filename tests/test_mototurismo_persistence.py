@@ -354,6 +354,11 @@ def test_concurrent_connections_initialize_the_same_database(tmp_path):
         (8, "moment_candidates"),
         (9, "moment_evidence_details"),
         (10, "import_legacy_library_moments"),
+        (11, "moment_proposal_matches"),
+        (12, "pending_moment_proposals"),
+        (13, "moment_proposal_resolution"),
+        (14, "legacy_pending_proposals"),
+        (15, "moment_proposal_resolution_action"),
     ]
 
 
