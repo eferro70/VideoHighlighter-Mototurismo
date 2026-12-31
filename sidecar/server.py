@@ -403,26 +403,53 @@ class ConfigRequest(BaseModel):
     config: dict
 
 
+def _config_values_equal(left: Any, right: Any) -> bool:
+    """Compare decoded YAML values strictly enough to distinguish bool from int."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        if left.keys() != right.keys():
+            return False
+        return all(_config_values_equal(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        if len(left) != len(right):
+            return False
+        return all(_config_values_equal(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 @app.post("/config")
 async def save_config(req: ConfigRequest) -> dict:
     """Merge-write config.yaml. Merging (rather than replacing) preserves keys
-    the web UI doesn't own yet, e.g. ui.suppress_no_cache_warning."""
+    the web UI doesn't own yet, e.g. ui.suppress_no_cache_warning.
+
+    Skips rewriting when the merged state equals the existing file so mtime and
+    YAML comments remain untouched on no-op requests. Note: PyYAML's
+    ``safe_load``/``dump`` does not preserve comments when an actual change is
+    written to disk.
+    """
+    import copy
     import yaml
     from modules.system.app_paths import config_path
 
     try:
         path = config_path()
         existing: dict = {}
-        if os.path.exists(path):
+        file_exists = os.path.exists(path)
+        if file_exists:
             with open(path, encoding="utf-8") as fh:
-                existing = yaml.safe_load(fh) or {}
+                loaded = yaml.safe_load(fh)
+            existing = loaded if isinstance(loaded, dict) else {}
+        merged = copy.deepcopy(existing)
         for section, values in (req.config or {}).items():
-            if isinstance(values, dict) and isinstance(existing.get(section), dict):
-                existing[section].update(values)
+            if isinstance(values, dict) and isinstance(merged.get(section), dict):
+                merged[section].update(values)
             else:
-                existing[section] = values
+                merged[section] = values
+        if file_exists and _config_values_equal(merged, existing):
+            return {"ok": True, "path": path}
         with open(path, "w", encoding="utf-8") as fh:
-            yaml.dump(existing, fh, sort_keys=False, allow_unicode=True)
+            yaml.dump(merged, fh, sort_keys=False, allow_unicode=True)
         return {"ok": True, "path": path}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}

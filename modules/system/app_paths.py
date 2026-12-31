@@ -323,10 +323,28 @@ def composition_rules_path() -> str | None:
 def config_path(filename: str = "config.yaml") -> str:
     """Resolve a user-editable config file.
 
+    When ``filename`` is ``config.yaml`` and ``VH_CONFIG_PATH`` is set, returns
+    that absolute file path (with ``~`` expanded) so isolated sessions and tests
+    do not touch the repository config. Relative paths, blank strings, and
+    directories raise ``ValueError``.
+
     When frozen, this lives next to the executable (so edits/saves persist) and is
     seeded from the bundled default on first run. From source it's just the file in
     the project root, so ``python main.py`` behaves exactly as before.
     """
+    if filename == "config.yaml":
+        override = os.environ.get("VH_CONFIG_PATH")
+        if override is not None:
+            cleaned = override.strip()
+            if not cleaned:
+                raise ValueError("VH_CONFIG_PATH must be a non-empty file path")
+            expanded = os.path.expanduser(cleaned)
+            if not os.path.isabs(expanded):
+                raise ValueError("VH_CONFIG_PATH must be an absolute path")
+            resolved = os.path.abspath(expanded)
+            if os.path.isdir(resolved):
+                raise ValueError("VH_CONFIG_PATH must point to a file, not a directory")
+            return resolved
     target = os.path.join(user_data_dir(), filename)
     if not os.path.exists(target):
         bundled = resource_path(filename)
