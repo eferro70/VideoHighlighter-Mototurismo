@@ -620,11 +620,14 @@ class Worker(QThread):
         try:
             self._is_running = True
             coverage_recorder = CoverageEvidenceRecorder()
-            from modules.mototurismo.analysis.worker_persistence import persist_worker_analysis
+            from modules.mototurismo.analysis.worker_persistence import (
+                persist_worker_analysis_with_reporting,
+            )
 
             def persist_callback(**kwargs):
-                result = persist_worker_analysis(coverage_recorder, **kwargs)
-                self.log.emit(f"📚 Snapshot persisted: {result.snapshot_id}")
+                persist_worker_analysis_with_reporting(
+                    coverage_recorder, self.log.emit, **kwargs
+                )
 
             def pausing_progress(cur, tot, task, det):
                 self._pause_event.wait()  # blocks while paused
