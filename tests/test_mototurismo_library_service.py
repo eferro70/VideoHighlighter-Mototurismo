@@ -44,6 +44,23 @@ def test_library_service_lists_videos_by_trip(tmp_path):
         assert service.list_trip_videos(trip.id) == [second, first]
 
 
+def test_library_service_lists_all_videos_across_trip_associations(tmp_path):
+    db_path = tmp_path / "library.sqlite3"
+
+    with connect_database(db_path) as connection:
+        trip = TripRepository(connection).create("Viagem")
+        videos = VideoAssetRepository(connection)
+        organized = videos.create("originais/organizado.mp4", trip_id=trip.id)
+        unorganized = videos.create("originais/solto.mp4")
+
+    with connect_database_readonly(db_path) as connection:
+        service = LibraryService(connection)
+        assert service.list_all_videos() == sorted(
+            [organized, unorganized],
+            key=lambda video: (video.original_path, video.id),
+        )
+
+
 def test_library_service_lists_unorganized_videos(tmp_path):
     db_path = tmp_path / "library.sqlite3"
 
